@@ -1,0 +1,529 @@
+-- lib-muro-security-property: the model and the theorem statements.
+-- Intent: intents/lib-muro-security-property.md (yardstick:
+-- lib-security-property, Verus).
+--
+-- This book and examples.muro are the frozen, human-approved specification
+-- (D13). lib.muro supplies the decoders and the evidence: one definition per
+-- theorem type below, applied to its decoders.
+--
+-- Bytes are Nats below 256. A codec is data (D2), passed explicitly: a table
+-- of 256 codes, a record delimiter and a header marker. Its conditions, and
+-- the other predicates, are Bools; a theorem takes the hypothesis
+-- `{codec_ok c ≡ true : Bool}`. ReadingCodes and ReadingPrefixFree state what
+-- codec_ok means byte by byte.
+
+import "std:bool.muro"
+
+-- Lists with reusable fields (std:list.muro's fields are affine)
+-- ---------------------------------------------------------------
+
+-- a byte string
+data Bs : Type where
+  bnil : Bs
+  bcons : Π (+ h : Nat) → Π (+ t : Bs) → Bs
+
+-- a list of byte strings (lines, records, names, the table)
+data Tab : Type where
+  tnil : Tab
+  tcons : Π (+ h : Bs) → Π (+ t : Tab) → Tab
+
+-- Numbers and bytes
+-- -----------------
+
+def eqn : run Π (a : Nat) → Π (b : Nat) → Bool :=
+  λ (a : Nat) → λ (b : Nat) →
+    match a motive (λ _ → Bool)
+      | 0 => (match b motive (λ _ → Bool) | 0 => true | suc q => false)
+      | suc p => (match b motive (λ _ → Bool) | 0 => false | suc q => eqn p q)
+
+-- a ≤ b
+def leb : run Π (a : Nat) → Π (b : Nat) → Bool :=
+  λ (a : Nat) → λ (b : Nat) →
+    match a motive (λ _ → Bool)
+      | 0 => true
+      | suc p => (match b motive (λ _ → Bool) | 0 => false | suc q => leb p q)
+
+def is_byte : run Π (x : Nat) → Bool :=
+  λ (x : Nat) → leb (suc x) 256
+
+-- every element is a byte
+def is_bytes : run Π (s : Bs) → Bool :=
+  λ (s : Bs) →
+    match s motive (λ _ → Bool)
+      | bnil => true
+      | bcons h t => and (is_byte h) (is_bytes t)
+
+def all_bytes : run Π (xs : Tab) → Bool :=
+  λ (xs : Tab) →
+    match xs motive (λ _ → Bool)
+      | tnil => true
+      | tcons h t => and (is_bytes h) (all_bytes t)
+
+def cat : run Π (xs : Bs) → Π (ys : Bs) → Bs :=
+  λ (xs : Bs) → λ (ys : Bs) →
+    match xs motive (λ _ → Bs)
+      | bnil => ys
+      | bcons h t => bcons h (cat t ys)
+
+def cat_lines : run Π (xs : Tab) → Π (ys : Tab) → Tab :=
+  λ (xs : Tab) → λ (ys : Tab) →
+    match xs motive (λ _ → Tab)
+      | tnil => ys
+      | tcons h t => tcons h (cat_lines t ys)
+
+def len_lines : run Π (xs : Tab) → Nat :=
+  λ (xs : Tab) →
+    match xs motive (λ _ → Nat)
+      | tnil => 0
+      | tcons h t => suc (len_lines t)
+
+-- the n-th element (empty past the end)
+def nth : run Π (xs : Tab) → Π (n : Nat) → Bs :=
+  λ (xs : Tab) → λ (n : Nat) →
+    match xs motive (λ _ → Bs)
+      | tnil => bnil
+      | tcons h t => (match n motive (λ _ → Bs) | 0 => h | suc p => nth t p)
+
+def is_empty : run Π (s : Bs) → Bool :=
+  λ (s : Bs) →
+    match s motive (λ _ → Bool)
+      | bnil => true
+      | bcons h t => false
+
+-- `a` is a prefix of `b`
+def is_prefix : run Π (a : Bs) → Π (b : Bs) → Bool :=
+  λ (a : Bs) → λ (b : Bs) →
+    match a motive (λ _ → Bool)
+      | bnil => true
+      | bcons x xs => (match b motive (λ _ → Bool)
+          | bnil => false
+          | bcons y ys => and (eqn x y) (is_prefix xs ys))
+
+-- `x` does not occur in `s`
+def lacks : run Π (s : Bs) → Π (+ x : Nat) → Bool :=
+  λ (s : Bs) → λ (+ x : Nat) →
+    match s motive (λ _ → Bool)
+      | bnil => true
+      | bcons h t => and (not (eqn h x)) (lacks t x)
+
+-- `s` does not start with `x`
+def head_is_not : run Π (s : Bs) → Π (x : Nat) → Bool :=
+  λ (s : Bs) → λ (x : Nat) →
+    match s motive (λ _ → Bool)
+      | bnil => true
+      | bcons h t => not (eqn h x)
+
+-- The codec and its conditions (D2, D3)
+-- -------------------------------------
+
+data Codec : Type where
+  codec : Π (+ table : Tab) → Π (+ delim : Nat) → Π (+ marker : Nat) → Codec
+
+def table : run Π (c : Codec) → Tab :=
+  λ (c : Codec) → match c motive (λ _ → Tab) | codec t d m => t
+
+def delim : run Π (c : Codec) → Nat :=
+  λ (c : Codec) → match c motive (λ _ → Nat) | codec t d m => d
+
+def marker : run Π (c : Codec) → Nat :=
+  λ (c : Codec) → match c motive (λ _ → Nat) | codec t d m => m
+
+-- the code of byte b
+def code : run Π (c : Codec) → Π (b : Nat) → Bs :=
+  λ (c : Codec) → λ (b : Nat) → nth (table c) b
+
+-- C1 C2 C4 and R for one code: non-empty, bytes, no delimiter `d`, does not
+-- start with the marker `m`
+def code_ok : run Π (+ d : Nat) → Π (+ m : Nat) → Π (+ s : Bs) → Bool :=
+  λ (+ d : Nat) → λ (+ m : Nat) → λ (+ s : Bs) →
+    and (not (is_empty s)) (and (is_bytes s) (and (lacks s d) (head_is_not s m)))
+
+def codes_ok : run Π (+ d : Nat) → Π (+ m : Nat) → Π (ts : Tab) → Bool :=
+  λ (+ d : Nat) → λ (+ m : Nat) → λ (ts : Tab) →
+    match ts motive (λ _ → Bool)
+      | tnil => true
+      | tcons h t => and (code_ok d m h) (codes_ok d m t)
+
+-- neither of `x` and any entry of `ys` is a prefix of the other
+def none_prefix : run Π (+ x : Bs) → Π (ys : Tab) → Bool :=
+  λ (+ x : Bs) → λ (ys : Tab) →
+    match ys motive (λ _ → Bool)
+      | tnil => true
+      | tcons y t => and (not (is_prefix x y)) (and (not (is_prefix y x)) (none_prefix x t))
+
+-- C3: no code is a prefix of the code at another index
+def prefix_free : run Π (ts : Tab) → Bool :=
+  λ (ts : Tab) →
+    match ts motive (λ _ → Bool)
+      | tnil => true
+      | tcons x t => and (none_prefix x t) (prefix_free t)
+
+-- C0-C4 for codec c, plus what `u8` gives the Verus library: 256 codes made
+-- of bytes, and the delimiter and marker are bytes.
+--   C0  delim != marker
+--   C1  every code is non-empty
+--   C2  no code contains the delimiter
+--   C3  prefix-free: no code is a prefix of another byte's code
+--   C4  no code starts with the marker
+def codec_ok_go : run Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Bool :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) →
+    and (eqn (len_lines t) 256) (and (is_byte d) (and (is_byte m) (and (not (eqn d m))
+      (and (codes_ok d m t) (prefix_free t)))))
+
+def codec_ok : run Π (c : Codec) → Bool :=
+  λ (c : Codec) → match c motive (λ _ → Bool) | codec t d m => codec_ok_go t d m
+
+-- Encoding and records (D4)
+-- -------------------------
+
+def encode : run Π (+ c : Codec) → Π (s : Bs) → Bs :=
+  λ (+ c : Codec) → λ (s : Bs) →
+    match s motive (λ _ → Bs)
+      | bnil => bnil
+      | bcons h t => cat (code c h) (encode c t)
+
+def encode_all : run Π (+ c : Codec) → Π (xs : Tab) → Tab :=
+  λ (+ c : Codec) → λ (xs : Tab) →
+    match xs motive (λ _ → Tab)
+      | tnil => tnil
+      | tcons h t => tcons (encode c h) (encode_all c t)
+
+-- lines written out, each followed by the delimiter d
+def unparse_lines : run Π (+ d : Nat) → Π (ls : Tab) → Bs :=
+  λ (+ d : Nat) → λ (ls : Tab) →
+    match ls motive (λ _ → Bs)
+      | tnil => bnil
+      | tcons h t => cat h (bcons d (unparse_lines d t))
+
+-- records: every value encoded and terminated by the delimiter
+def unparse_records : run Π (+ c : Codec) → Π (rs : Tab) → Bs :=
+  λ (+ c : Codec) → λ (rs : Tab) → unparse_lines (delim c) (encode_all c rs)
+
+def bump : run Π (b : Bool) → Π (n : Nat) → Nat :=
+  λ (b : Bool) → λ (n : Nat) →
+    match b motive (λ _ → Nat) | true => suc n | false => n
+
+-- the number of occurrences of x
+def count_byte : run Π (s : Bs) → Π (+ x : Nat) → Nat :=
+  λ (s : Bs) → λ (+ x : Nat) →
+    match s motive (λ _ → Nat)
+      | bnil => 0
+      | bcons h t => bump (eqn h x) (count_byte t x)
+
+-- Grouped documents (D4)
+-- ----------------------
+
+data Hdr : Type where
+  hnone : Hdr
+  hsome : Π (+ v : Bs) → Hdr
+
+data Group : Type where
+  group : Π (+ header : Hdr) → Π (+ names : Tab) → Group
+
+data Doc : Type where
+  dnil : Doc
+  dcons : Π (+ g : Group) → Π (+ t : Doc) → Doc
+
+-- the lines of each group
+data Gs : Type where
+  gnil : Gs
+  gcons : Π (+ h : Tab) → Π (+ t : Gs) → Gs
+
+def names : run Π (g : Group) → Tab :=
+  λ (g : Group) → match g motive (λ _ → Tab) | group h ns => ns
+
+def has_header : run Π (g : Group) → Bool :=
+  λ (g : Group) →
+    match g motive (λ _ → Bool)
+      | group h ns => (match h motive (λ _ → Bool) | hnone => false | hsome v => true)
+
+def header_bytes : run Π (h : Hdr) → Bool :=
+  λ (h : Hdr) → match h motive (λ _ → Bool) | hnone => true | hsome v => is_bytes v
+
+def group_bytes : run Π (g : Group) → Bool :=
+  λ (g : Group) → match g motive (λ _ → Bool) | group h ns => and (header_bytes h) (all_bytes ns)
+
+def doc_bytes : run Π (doc : Doc) → Bool :=
+  λ (doc : Doc) →
+    match doc motive (λ _ → Bool)
+      | dnil => true
+      | dcons g t => and (group_bytes g) (doc_bytes t)
+
+-- every name is non-empty
+def names_ok : run Π (ns : Tab) → Bool :=
+  λ (ns : Tab) →
+    match ns motive (λ _ → Bool)
+      | tnil => true
+      | tcons h t => and (not (is_empty h)) (names_ok t)
+
+def has_names : run Π (ns : Tab) → Bool :=
+  λ (ns : Tab) → match ns motive (λ _ → Bool) | tnil => false | tcons h t => true
+
+-- the groups after the first: each has a header and non-empty names
+def wf_rest : run Π (doc : Doc) → Bool :=
+  λ (doc : Doc) →
+    match doc motive (λ _ → Bool)
+      | dnil => true
+      | dcons g t => and (has_header g) (and (names_ok (names g)) (wf_rest t))
+
+-- well-formed documents: every name non-empty; only the first group may lack
+-- a header; a headerless group is not empty
+def wf_document : run Π (doc : Doc) → Bool :=
+  λ (doc : Doc) →
+    match doc motive (λ _ → Bool)
+      | dnil => true
+      | dcons g t => and (names_ok (names g)) (and (or (has_header g) (has_names (names g))) (wf_rest t))
+
+-- a group's lines: `encode(header) + marker` (if any), then the encoded names
+def header_lines : run Π (+ c : Codec) → Π (h : Hdr) → Tab :=
+  λ (+ c : Codec) → λ (h : Hdr) →
+    match h motive (λ _ → Tab)
+      | hnone => tnil
+      | hsome v => tcons (cat (encode c v) (bcons (marker c) bnil)) tnil
+
+def group_lines : run Π (+ c : Codec) → Π (g : Group) → Tab :=
+  λ (+ c : Codec) → λ (g : Group) →
+    match g motive (λ _ → Tab) | group h ns => cat_lines (header_lines c h) (encode_all c ns)
+
+def groups_lines : run Π (+ c : Codec) → Π (doc : Doc) → Gs :=
+  λ (+ c : Codec) → λ (doc : Doc) →
+    match doc motive (λ _ → Gs)
+      | dnil => gnil
+      | dcons g t => gcons (group_lines c g) (groups_lines c t)
+
+-- groups separated by exactly one empty line (the Verus library's
+-- join_groups, which appends from the right; cat_lines is associative, so
+-- this left-to-right form gives the same lines)
+def join_tail : run Π (rest : Gs) → Π (g : Tab) → Tab :=
+  λ (rest : Gs) → λ (g : Tab) →
+    match rest motive (λ _ → Tab)
+      | gnil => g
+      | gcons h t => cat_lines g (tcons bnil (join_tail t h))
+
+def join_groups : run Π (gs : Gs) → Tab :=
+  λ (gs : Gs) → match gs motive (λ _ → Tab) | gnil => tnil | gcons g t => join_tail t g
+
+def unparse_document : run Π (+ c : Codec) → Π (doc : Doc) → Bs :=
+  λ (+ c : Codec) → λ (doc : Doc) → unparse_lines (delim c) (join_groups (groups_lines c doc))
+
+-- The ready-made table: vls's (D9), and its pre-fix version (D10)
+-- ----------------------------------------------------------------
+
+def ite : run Π (-A : Type) → Π (c : Bool) → Π (x : A) → Π (y : A) → A :=
+  λ (-A : Type) → λ (c : Bool) → λ (x : A) → λ (y : A) →
+    match c motive (λ _ → A) | true => x | false => y
+
+def hex_digit : run Π (+ v : Nat) → Nat :=
+  λ (+ v : Nat) → ite Nat (leb 10 v) (plus 87 v) (plus 48 v)
+
+-- `\x` and the two hex digits of q * 16 + r, from n = what is left to count
+def hex_code_go : run Π (+ n : Nat) → Π (+ q : Nat) → Π (+ r : Nat) → Bs :=
+  λ (+ n : Nat) → λ (+ q : Nat) → λ (+ r : Nat) →
+    match n motive (λ _ → Bs)
+      | 0 => bcons 92 (bcons 120 (bcons (hex_digit q) (bcons (hex_digit r) bnil)))
+      | suc p => ite Bs (eqn r 15) (hex_code_go p (suc q) 0) (hex_code_go p q (suc r))
+
+def hex_code : run Π (+ b : Nat) → Bs :=
+  λ (+ b : Nat) → hex_code_go b 0 0
+
+-- `\` -> `\\`, LF -> `\n`, TAB -> `\t`, `:` -> `\:`, other printable ASCII
+-- (0x20-0x7E) as itself, every other byte `\xHH` (lowercase)
+def backslash_code : run Π (+ b : Nat) → Bs :=
+  λ (+ b : Nat) →
+    ite Bs (eqn b 92) (bcons 92 (bcons 92 bnil))
+    (ite Bs (eqn b 10) (bcons 92 (bcons 110 bnil))
+    (ite Bs (eqn b 9) (bcons 92 (bcons 116 bnil))
+    (ite Bs (eqn b 58) (bcons 92 (bcons 58 bnil))
+    (ite Bs (and (leb 32 b) (leb b 126)) (bcons b bnil) (hex_code b)))))
+
+-- the codes of n bytes from b on
+def backslash_from : run Π (n : Nat) → Π (+ b : Nat) → Tab :=
+  λ (n : Nat) → λ (+ b : Nat) →
+    match n motive (λ _ → Tab)
+      | 0 => tnil
+      | suc p => tcons (backslash_code b) (backslash_from p (suc b))
+
+-- delimiter LF (10), marker `:` (58)
+def backslash : run Codec := codec (backslash_from 256 0) 10 58
+
+-- vls's table before the fix of bug B1: `:` written as itself
+def prefix_code : run Π (+ b : Nat) → Bs :=
+  λ (+ b : Nat) → ite Bs (eqn b 58) (bcons 58 bnil) (backslash_code b)
+
+def prefix_from : run Π (n : Nat) → Π (+ b : Nat) → Tab :=
+  λ (n : Nat) → λ (+ b : Nat) →
+    match n motive (λ _ → Tab)
+      | 0 => tnil
+      | suc p => tcons (prefix_code b) (prefix_from p (suc b))
+
+def prefix_table : run Codec := codec (prefix_from 256 0) 10 58
+
+-- Decoders and the theorem statements (D5, D7-D10)
+-- -------------------------------------------------
+
+data OTab : Type where
+  tnone : OTab
+  tsome : Π (+ v : Tab) → OTab
+
+data ODoc : Type where
+  dnone : ODoc
+  dsome : Π (+ v : Doc) → ODoc
+
+-- the shape of a record decoder and of a document decoder
+def RecDec : spec Type := Π (+ c : Codec) → Π (+ s : Bs) → OTab
+def DocDec : spec Type := Π (+ c : Codec) → Π (+ s : Bs) → ODoc
+
+-- R1: under codec_ok, the code of every byte b is a non-empty string of
+-- bytes without the delimiter that does not start with the marker (R, C1,
+-- C2, C4); the table has 256 codes; delimiter and marker are distinct bytes
+-- (C0)
+def ReadingCodes : spec Type :=
+  Π (+ c : Codec) → Π (ok : {codec_ok c ≡ true : Bool}) →
+  Π (+ b : Nat) → Π (bb : {is_byte b ≡ true : Bool}) →
+    {is_empty (code c b) ≡ false : Bool} × {is_bytes (code c b) ≡ true : Bool}
+    × {lacks (code c b) (delim c) ≡ true : Bool} × {head_is_not (code c b) (marker c) ≡ true : Bool}
+    × {len_lines (table c) ≡ 256 : Nat} × {is_byte (delim c) ≡ true : Bool}
+    × {is_byte (marker c) ≡ true : Bool} × {eqn (delim c) (marker c) ≡ false : Bool}
+
+-- R2: under codec_ok, the code of a byte is never a prefix of the code of
+-- another byte (C3)
+def ReadingPrefixFree : spec Type :=
+  Π (+ c : Codec) → Π (ok : {codec_ok c ≡ true : Bool}) →
+  Π (+ b : Nat) → Π (+ b2 : Nat) →
+  Π (bb : {is_byte b ≡ true : Bool}) → Π (bb2 : {is_byte b2 ≡ true : Bool}) →
+  Π (ne : {eqn b b2 ≡ false : Bool}) →
+    {is_prefix (code c b) (code c b2) ≡ false : Bool}
+
+-- T1: the delimiter count of a record stream is the number of records
+def RecordCount : spec Type :=
+  Π (+ c : Codec) → Π (ok : {codec_ok c ≡ true : Bool}) →
+  Π (+ rs : Tab) → Π (rb : {all_bytes rs ≡ true : Bool}) →
+    {count_byte (unparse_records c rs) (delim c) ≡ len_lines rs : Nat}
+
+-- T4: counting chunk by chunk gives the count of the whole
+def CountConcat : spec Type :=
+  Π (+ a : Bs) → Π (+ b : Bs) → Π (+ x : Nat) →
+    {count_byte (cat a b) x ≡ plus (count_byte a x) (count_byte b x) : Nat}
+
+-- T2 (a): records round trip
+def RecordsRoundTrip : spec Π (dec : RecDec) → Type :=
+  λ (dec : RecDec) →
+    Π (+ c : Codec) → Π (ok : {codec_ok c ≡ true : Bool}) →
+    Π (+ rs : Tab) → Π (rb : {all_bytes rs ≡ true : Bool}) →
+      {dec c (unparse_records c rs) ≡ tsome rs : OTab}
+
+-- T2 (b): the record decoder is strict: what it accepts is the unparse of
+-- records of bytes
+def RecordsStrict : spec Π (dec : RecDec) → Type :=
+  λ (dec : RecDec) →
+    Π (+ c : Codec) → Π (ok : {codec_ok c ≡ true : Bool}) →
+    Π (+ s : Bs) → Π (+ rs : Tab) → Π (e : {dec c s ≡ tsome rs : OTab}) →
+      {all_bytes rs ≡ true : Bool} × {unparse_records c rs ≡ s : Bs}
+
+-- T2 (c): the record decoder rejects only what no records unparse to
+def RecordsNone : spec Π (dec : RecDec) → Type :=
+  λ (dec : RecDec) →
+    Π (+ c : Codec) → Π (ok : {codec_ok c ≡ true : Bool}) →
+    Π (+ s : Bs) → Π (e : {dec c s ≡ tnone : OTab}) →
+    Π (+ rs : Tab) → Π (rb : {all_bytes rs ≡ true : Bool}) →
+    Π (u : {unparse_records c rs ≡ s : Bs}) → Empty
+
+-- T2 (d): record streams are injective (no value can forge or hide a record)
+def RecordsInjective : spec Type :=
+  Π (+ c : Codec) → Π (ok : {codec_ok c ≡ true : Bool}) →
+  Π (+ x : Tab) → Π (xb : {all_bytes x ≡ true : Bool}) →
+  Π (+ y : Tab) → Π (yb : {all_bytes y ≡ true : Bool}) →
+  Π (e : {unparse_records c x ≡ unparse_records c y : Bs}) →
+    {x ≡ y : Tab}
+
+-- T3 (a): parse(unparse(x)) = x for every well-formed document
+def DocumentRoundTrip : spec Π (dec : DocDec) → Type :=
+  λ (dec : DocDec) →
+    Π (+ c : Codec) → Π (ok : {codec_ok c ≡ true : Bool}) →
+    Π (+ x : Doc) → Π (xb : {doc_bytes x ≡ true : Bool}) → Π (xw : {wf_document x ≡ true : Bool}) →
+      {dec c (unparse_document c x) ≡ dsome x : ODoc}
+
+-- T3 (b): the document decoder is strict: what it accepts is the unparse of
+-- a well-formed document of bytes
+def DocumentStrict : spec Π (dec : DocDec) → Type :=
+  λ (dec : DocDec) →
+    Π (+ c : Codec) → Π (ok : {codec_ok c ≡ true : Bool}) →
+    Π (+ s : Bs) → Π (+ x : Doc) → Π (e : {dec c s ≡ dsome x : ODoc}) →
+      {doc_bytes x ≡ true : Bool} × {wf_document x ≡ true : Bool} × {unparse_document c x ≡ s : Bs}
+
+-- T3 (c): the document decoder rejects only what no well-formed document
+-- unparses to
+def DocumentNone : spec Π (dec : DocDec) → Type :=
+  λ (dec : DocDec) →
+    Π (+ c : Codec) → Π (ok : {codec_ok c ≡ true : Bool}) →
+    Π (+ s : Bs) → Π (e : {dec c s ≡ dnone : ODoc}) →
+    Π (+ x : Doc) → Π (xb : {doc_bytes x ≡ true : Bool}) → Π (xw : {wf_document x ≡ true : Bool}) →
+    Π (u : {unparse_document c x ≡ s : Bs}) → Empty
+
+-- T3 (d): different well-formed documents never print the same bytes (no
+-- structure injection)
+def DocumentInjective : spec Type :=
+  Π (+ c : Codec) → Π (ok : {codec_ok c ≡ true : Bool}) →
+  Π (+ x : Doc) → Π (xb : {doc_bytes x ≡ true : Bool}) → Π (xw : {wf_document x ≡ true : Bool}) →
+  Π (+ y : Doc) → Π (yb : {doc_bytes y ≡ true : Bool}) → Π (yw : {wf_document y ≡ true : Bool}) →
+  Π (e : {unparse_document c x ≡ unparse_document c y : Bs}) →
+    {x ≡ y : Doc}
+
+-- P2 (D9): vls's table is a valid codec
+def BackslashOk : spec Type := {codec_ok backslash ≡ true : Bool}
+
+-- P3 (D10, E4): the pre-fix table is not
+def PrefixTableRejected : spec Type := {codec_ok prefix_table ≡ false : Bool}
+
+-- Spec tests: the intent's examples about the model, checked by refl
+-- (decoder examples: examples.muro)
+-- -------------------------------------------------------------------
+
+-- E1: records ["a<LF>b", "c"] print `a\nb<LF>c<LF>`, two delimiters (not 3)
+def spec-e1 : evidence
+    {unparse_records backslash (tcons (bcons 97 (bcons 10 (bcons 98 bnil))) (tcons (bcons 99 bnil) tnil))
+      ≡ bcons 97 (bcons 92 (bcons 110 (bcons 98 (bcons 10 (bcons 99 (bcons 10 bnil)))))) : Bs}
+    × {count_byte (bcons 97 (bcons 92 (bcons 110 (bcons 98 (bcons 10 (bcons 99 (bcons 10 bnil))))))) 10 ≡ 2 : Nat} :=
+  (refl, refl)
+
+-- E2: [{-, [a]}, {x:, [b:]}] prints `a | | x\:: | b\:`; the forged reading
+-- (header `x`, name `:`) prints `a | | x: | \:`
+def spec-e2 : evidence
+    {unparse_document backslash
+        (dcons (group hnone (tcons (bcons 97 bnil) tnil))
+          (dcons (group (hsome (bcons 120 (bcons 58 bnil))) (tcons (bcons 98 (bcons 58 bnil)) tnil)) dnil))
+      ≡ bcons 97 (bcons 10 (bcons 10 (bcons 120 (bcons 92 (bcons 58 (bcons 58 (bcons 10
+          (bcons 98 (bcons 92 (bcons 58 (bcons 10 bnil))))))))))) : Bs}
+    × {unparse_document backslash
+        (dcons (group hnone (tcons (bcons 97 bnil) tnil))
+          (dcons (group (hsome (bcons 120 bnil)) (tcons (bcons 58 bnil) tnil)) dnil))
+      ≡ bcons 97 (bcons 10 (bcons 10 (bcons 120 (bcons 58 (bcons 10 (bcons 92 (bcons 58 (bcons 10 bnil)))))))) : Bs} :=
+  (refl, refl)
+
+-- E4: the pre-fix table fails C4 at byte `:`; vls's table does not
+def spec-e4 : evidence
+    {code_ok 10 58 (code prefix_table 58) ≡ false : Bool}
+    × {code prefix_table 58 ≡ bcons 58 bnil : Bs}
+    × {code_ok 10 58 (code backslash 58) ≡ true : Bool} :=
+  ((refl, refl), refl)
+
+-- E5: nothing prints nothing
+def spec-e5 : evidence
+    {unparse_records backslash tnil ≡ bnil : Bs} × {unparse_document backslash dnil ≡ bnil : Bs} :=
+  (refl, refl)
+
+-- E6: one empty record prints one delimiter
+def spec-e6 : evidence
+    {unparse_records backslash (tcons bnil tnil) ≡ bcons 10 bnil : Bs}
+    × {count_byte (bcons 10 bnil) 10 ≡ 1 : Nat} :=
+  (refl, refl)
+
+-- well-formedness on the examples
+def spec-wf : evidence
+    {wf_document (dcons (group hnone (tcons (bcons 97 bnil) tnil))
+        (dcons (group (hsome (bcons 120 (bcons 58 bnil))) (tcons (bcons 98 (bcons 58 bnil)) tnil)) dnil)) ≡ true : Bool}
+    × {wf_document (dcons (group hnone tnil) dnil) ≡ false : Bool}
+    × {wf_document (dcons (group hnone (tcons (bcons 97 bnil) tnil))
+        (dcons (group hnone (tcons (bcons 98 bnil) tnil)) dnil)) ≡ false : Bool}
+    × {wf_document (dcons (group (hsome (bcons 100 bnil)) (tcons bnil tnil)) dnil) ≡ false : Bool} :=
+  (((refl, refl), refl), refl)

@@ -1,0 +1,42 @@
+-- lib-muro-security-property: the decoders on the intent's examples (E1,
+-- E2, E3, E5, E6), closed equations checked by refl. Frozen (D13).
+-- (The examples about the model are spec-e* in spec.muro.)
+
+import "lib.muro"
+
+-- E1: `a\nb<LF>c<LF>` decodes to ["a<LF>b", "c"]
+def e1-decode : evidence
+    {decode_records backslash (bcons 97 (bcons 92 (bcons 110 (bcons 98 (bcons 10 (bcons 99 (bcons 10 bnil)))))))
+      ≡ tsome (tcons (bcons 97 (bcons 10 (bcons 98 bnil))) (tcons (bcons 99 bnil) tnil)) : OTab} :=
+  refl
+
+-- E2: `a | | x\:: | b\:` decodes to [{-, [a]}, {x:, [b:]}]
+def e2-decode : evidence
+    {decode_document backslash
+        (bcons 97 (bcons 10 (bcons 10 (bcons 120 (bcons 92 (bcons 58 (bcons 58 (bcons 10
+          (bcons 98 (bcons 92 (bcons 58 (bcons 10 bnil))))))))))))
+      ≡ dsome (dcons (group hnone (tcons (bcons 97 bnil) tnil))
+          (dcons (group (hsome (bcons 120 (bcons 58 bnil))) (tcons (bcons 98 (bcons 58 bnil)) tnil)) dnil)) : ODoc} :=
+  refl
+
+-- E3: `\q<LF>`, `\x41<LF>`, `a` are not unparses, as records or as a
+-- document; nor is `<LF>` as a document
+def e3-strict : evidence
+    {decode_records backslash (bcons 92 (bcons 113 (bcons 10 bnil))) ≡ tnone : OTab}
+    × {decode_records backslash (bcons 92 (bcons 120 (bcons 52 (bcons 49 (bcons 10 bnil))))) ≡ tnone : OTab}
+    × {decode_records backslash (bcons 97 bnil) ≡ tnone : OTab}
+    × {decode_document backslash (bcons 92 (bcons 113 (bcons 10 bnil))) ≡ dnone : ODoc}
+    × {decode_document backslash (bcons 92 (bcons 120 (bcons 52 (bcons 49 (bcons 10 bnil))))) ≡ dnone : ODoc}
+    × {decode_document backslash (bcons 97 bnil) ≡ dnone : ODoc}
+    × {decode_document backslash (bcons 10 bnil) ≡ dnone : ODoc} :=
+  ((((((refl, refl), refl), refl), refl), refl), refl)
+
+-- E5: the empty input decodes to no records and the empty document
+def e5-decode : evidence
+    {decode_records backslash bnil ≡ tsome tnil : OTab} × {decode_document backslash bnil ≡ dsome dnil : ODoc} :=
+  (refl, refl)
+
+-- E6: one delimiter decodes to one empty record
+def e6-decode : evidence
+    {decode_records backslash (bcons 10 bnil) ≡ tsome (tcons bnil tnil) : OTab} :=
+  refl

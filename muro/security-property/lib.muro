@@ -1,0 +1,96 @@
+-- lib-muro-security-property: the decoders (run) and the evidence that they
+-- meet spec.muro's theorem types. Intent: intents/lib-muro-security-property.md.
+--
+-- The names and types of the definitions below are frozen (D13); their
+-- bodies, between `-- <vc-code>` and `-- </vc-code>`, are vericode, as are
+-- helper definitions between `-- <vc-helpers>` and `-- </vc-helpers>`.
+-- A `?` is an open proof: it never checks.
+
+import "spec.muro"
+
+-- <vc-helpers>
+-- </vc-helpers>
+
+-- The records that `s` is the unparse of, under codec c; tnone when `s` is
+-- not an unparse (D5).
+def decode_records : run RecDec :=
+  -- <vc-code>
+  λ (+ c : Codec) → λ (+ s : Bs) → tnone
+  -- </vc-code>
+
+-- The well-formed document that `s` is the unparse of, under codec c; dnone
+-- when there is none (D5).
+def decode_document : run DocDec :=
+  -- <vc-code>
+  λ (+ c : Codec) → λ (+ s : Bs) → dnone
+  -- </vc-code>
+
+def reading-codes : evidence ReadingCodes :=
+  -- <vc-code>
+  ?
+  -- </vc-code>
+
+def reading-prefix-free : evidence ReadingPrefixFree :=
+  -- <vc-code>
+  ?
+  -- </vc-code>
+
+def record-count : evidence RecordCount :=
+  -- <vc-code>
+  ?
+  -- </vc-code>
+
+def count-concat : evidence CountConcat :=
+  -- <vc-code>
+  ?
+  -- </vc-code>
+
+def records-round-trip : evidence RecordsRoundTrip decode_records :=
+  -- <vc-code>
+  ?
+  -- </vc-code>
+
+def records-strict : evidence RecordsStrict decode_records :=
+  -- <vc-code>
+  ?
+  -- </vc-code>
+
+def records-none : evidence RecordsNone decode_records :=
+  -- <vc-code>
+  ?
+  -- </vc-code>
+
+def records-injective : evidence RecordsInjective :=
+  -- <vc-code>
+  ?
+  -- </vc-code>
+
+def document-round-trip : evidence DocumentRoundTrip decode_document :=
+  -- <vc-code>
+  ?
+  -- </vc-code>
+
+def document-strict : evidence DocumentStrict decode_document :=
+  -- <vc-code>
+  ?
+  -- </vc-code>
+
+def document-none : evidence DocumentNone decode_document :=
+  -- <vc-code>
+  ?
+  -- </vc-code>
+
+def document-injective : evidence DocumentInjective :=
+  -- <vc-code>
+  ?
+  -- </vc-code>
+
+def backslash-ok : evidence BackslashOk :=
+  -- <vc-code>
+  ?
+  -- </vc-code>
+
+def prefix-table-rejected : evidence PrefixTableRejected :=
+  -- <vc-code>
+  ?
+  -- </vc-code>
