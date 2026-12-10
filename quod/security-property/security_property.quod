@@ -531,10 +531,10 @@ private lemma read_header(t: seq<seq<int>>, d: int, m: int, v: seq<int>)
   decreases len(v)
 {
   if len(v) > 0 {
+    head_tail(v);
     assert encode(t, v) + [m] == t[v[0]] + (encode(t, v[1..]) + [m]);
     read_step(t, d, m, v[0], encode(t, v[1..]) + [m]);
     read_header(t, d, m, v[1..]);
-    assert [v[0]] + v[1..] == v;
   } else {
     assert encode(t, v) + [m] == [m];
   }
@@ -577,17 +577,30 @@ private lemma find_at(a: seq<int>, r: seq<int>, d: int, i: int)
   }
 }
 
+private lemma head_tail_lines(xs: seq<seq<int>>)
+  requires len(xs) > 0
+  ensures [xs[0]] + xs[1..] == xs
+{
+  assert forall i in 0..len(xs): ([xs[0]] + xs[1..])[i] == xs[i];
+}
+
+// A line, its delimiter, the rest: the slices on either side of the delimiter.
+private lemma cut_line(a: seq<int>, d: int, r: seq<int>)
+  ensures (a + [d] + r)[..len(a)] == a
+  ensures (a + [d] + r)[len(a) + 1..] == r
+{
+}
+
 private lemma split_lines(lines: seq<seq<int>>, d: int)
   requires all_lack(lines, d)
   ensures split(unparse_lines(d, lines), d) == option.Some(lines)
   decreases len(lines)
 {
   if len(lines) > 0 {
+    head_tail_lines(lines);
+    cut_line(lines[0], d, unparse_lines(d, lines[1..]));
     find_at(lines[0], unparse_lines(d, lines[1..]), d, 0);
     split_lines(lines[1..], d);
-    assert (lines[0] + [d] + unparse_lines(d, lines[1..]))[..len(lines[0])] == lines[0];
-    assert (lines[0] + [d] + unparse_lines(d, lines[1..]))[len(lines[0]) + 1..] == unparse_lines(d, lines[1..]);
-    assert [lines[0]] + lines[1..] == lines;
   }
 }
 
@@ -628,11 +641,11 @@ private lemma read_all(t: seq<seq<int>>, d: int, m: int, rs: seq<seq<int>>)
   decreases len(rs)
 {
   if len(rs) > 0 {
+    head_tail_lines(rs);
     read_plain(t, d, m, rs[0]);
     read_all(t, d, m, rs[1..]);
     assert encode_all(t, rs)[0] == encode(t, rs[0]);
     assert encode_all(t, rs)[1..] == encode_all(t, rs[1..]);
-    assert [rs[0]] + rs[1..] == rs;
   }
 }
 
