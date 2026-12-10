@@ -45,6 +45,17 @@ This is the survey's recommendation 6 carried through: not only the T3
 - `quod check FILE --function NAME` proves one function and takes the others
   as proved; that is how a pending spec checks its spec tests.
 - Bytes are `int` in `0..256` (there is no `u8`).
+- Quantifiers may appear in contracts and assertions only, not in function
+  bodies, so predicates such as `codec_ok` and `wf_document` are recursive
+  expression functions. Lemmas `reading_codec_ok` and `reading_wf_document`
+  state their quantified meaning, as the Verus library writes it (proved in
+  the vericode stage). A `property` clause would say the same, but it is
+  proved where the function is defined, and the checker spent minutes on
+  its counterexample runs over 256-entry tables.
+- A spec test does not unfold `backslash_table()` (256 recursive steps):
+  it requires of its table `t` that `t[b] == backslash_code(b)` for every
+  byte, and `theorem_backslash_table` proves that `backslash_table()` is such
+  a table, so the spec tests are not vacuous.
 
 ## Interface
 

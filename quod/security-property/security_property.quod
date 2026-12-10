@@ -1,0 +1,481 @@
+// lib-quod-security-property: reusable, verified injection safety for
+// line-based output, in Quod.
+// Intent: intents/lib-quod-security-property.md (yardstick: lib-security-property)
+//
+// A codec is data (D2): a table of 256 codes, a record delimiter `d` and a
+// header marker `m`. For every codec with `codec_ok` (C0-C4), the lemmas
+// below prove:
+//   - records: the delimiter count equals the record count (T1), and a
+//     strict decoder inverts the encoding exactly (T2);
+//   - grouped documents: parse(unparse(x)) = x for every well-formed x
+//     (Hermerschmidt et al., IEEE SPW 2015), a strict decoder, and
+//     injectivity (T3);
+//   - counting in chunks (T4).
+//
+// Everything OUTSIDE the `// <vc-helpers>` and `// <vc-code>` regions is the
+// frozen, human-approved specification (D13). Inside them: the decoders'
+// bodies, the proofs, and their helpers.
+
+import option
+
+// ===========================================================================
+// Bytes and the codec (D2, D3)
+// ===========================================================================
+
+fn is_byte(x: int) -> bool {
+  0 <= x && x < 256
+}
+
+// Every element is a byte.
+fn is_bytes(s: seq<int>) -> bool
+  decreases len(s)
+{
+  len(s) == 0 || (is_byte(s[0]) && is_bytes(s[1..]))
+}
+
+fn all_bytes(xs: seq<seq<int>>) -> bool
+  decreases len(xs)
+{
+  len(xs) == 0 || (is_bytes(xs[0]) && all_bytes(xs[1..]))
+}
+
+// `a` is a prefix of `b`.
+fn is_prefix(a: seq<int>, b: seq<int>) -> bool {
+  len(a) <= len(b) && b[..len(a)] == a
+}
+
+// `x` does not occur in `s`.
+fn lacks(s: seq<int>, x: int) -> bool
+  decreases len(s)
+{
+  len(s) == 0 || (s[0] != x && lacks(s[1..], x))
+}
+
+// The codes t[b'] for b' in b..256 are byte strings (R), non-empty (C1),
+// without the delimiter (C2), and do not start with the marker (C4).
+fn codes_ok(t: seq<seq<int>>, d: int, m: int, b: int) -> bool
+  requires len(t) == 256 && 0 <= b && b <= 256
+  decreases 256 - b
+{
+  b == 256 || (is_bytes(t[b]) && len(t[b]) > 0 && lacks(t[b], d) && t[b][0] != m && codes_ok(t, d, m, b + 1))
+}
+
+// No code t[c'] with c' in c..256, c' != b, has t[b] as a prefix.
+fn no_prefix_of(t: seq<seq<int>>, b: int, c: int) -> bool
+  requires len(t) == 256 && 0 <= b && b < 256 && 0 <= c && c <= 256
+  decreases 256 - c
+{
+  c == 256 || ((c == b || !is_prefix(t[b], t[c])) && no_prefix_of(t, b, c + 1))
+}
+
+// C3 for the codes t[b'] with b' in b..256.
+fn prefix_free(t: seq<seq<int>>, b: int) -> bool
+  requires len(t) == 256 && 0 <= b && b <= 256
+  decreases 256 - b
+{
+  b == 256 || (no_prefix_of(t, b, 0) && prefix_free(t, b + 1))
+}
+
+// C0-C4 for the table `t` (the code of byte b is t[b]), delimiter `d` and
+// marker `m`, plus what `u8` gives the Verus library: 256 codes made of
+// bytes, and `d`, `m` are bytes.
+//   C0  d != m
+//   C1  every code is non-empty
+//   C2  no code contains the delimiter
+//   C3  prefix-free: no code is a prefix of another byte's code
+//   C4  no code starts with the marker
+fn codec_ok(t: seq<seq<int>>, d: int, m: int) -> bool {
+  len(t) == 256 && is_byte(d) && is_byte(m) && d != m && codes_ok(t, d, m, 0) && prefix_free(t, 0)
+}
+
+// ===========================================================================
+// Encoding and records (D4)
+// ===========================================================================
+
+fn encode(t: seq<seq<int>>, s: seq<int>) -> seq<int>
+  requires len(t) == 256 && is_bytes(s)
+  decreases len(s)
+{
+  if len(s) == 0 { [] } else { t[s[0]] + encode(t, s[1..]) }
+}
+
+fn encode_all(t: seq<seq<int>>, xs: seq<seq<int>>) -> seq<seq<int>>
+  requires len(t) == 256 && all_bytes(xs)
+  decreases len(xs)
+{
+  if len(xs) == 0 { [] } else { [encode(t, xs[0])] + encode_all(t, xs[1..]) }
+}
+
+// Lines written out: each followed by the delimiter.
+fn unparse_lines(d: int, lines: seq<seq<int>>) -> seq<int>
+  decreases len(lines)
+{
+  if len(lines) == 0 { [] } else { lines[0] + [d] + unparse_lines(d, lines[1..]) }
+}
+
+// Records: every value encoded and terminated by the delimiter.
+fn unparse_records(t: seq<seq<int>>, d: int, rs: seq<seq<int>>) -> seq<int>
+  requires len(t) == 256 && all_bytes(rs)
+{
+  unparse_lines(d, encode_all(t, rs))
+}
+
+// The number of occurrences of `x`.
+fn count_byte(s: seq<int>, x: int) -> int
+  decreases len(s)
+{
+  if len(s) == 0 { 0 } else { (if s[0] == x { 1 } else { 0 }) + count_byte(s[1..], x) }
+}
+
+// ===========================================================================
+// Grouped documents (D4)
+// ===========================================================================
+
+struct Group {
+  header: option.Option<seq<int>>,
+  names: seq<seq<int>>,
+}
+
+fn has_header(g: Group) -> bool {
+  match g.header { Some(_) => true, None => false }
+}
+
+fn group_bytes(g: Group) -> bool {
+  all_bytes(g.names) && match g.header { Some(h) => is_bytes(h), None => true }
+}
+
+fn doc_bytes(doc: seq<Group>) -> bool
+  decreases len(doc)
+{
+  len(doc) == 0 || (group_bytes(doc[0]) && doc_bytes(doc[1..]))
+}
+
+// Every name of every group is non-empty.
+fn names_nonempty(xs: seq<seq<int>>) -> bool
+  decreases len(xs)
+{
+  len(xs) == 0 || (len(xs[0]) > 0 && names_nonempty(xs[1..]))
+}
+
+// The groups after the first: each has a header and non-empty names.
+fn wf_rest(doc: seq<Group>) -> bool
+  decreases len(doc)
+{
+  len(doc) == 0 || (has_header(doc[0]) && names_nonempty(doc[0].names) && wf_rest(doc[1..]))
+}
+
+// Well-formed documents: all names non-empty; only the first group may lack
+// a header; a headerless group is not empty.
+fn wf_document(doc: seq<Group>) -> bool {
+  len(doc) == 0
+  || (names_nonempty(doc[0].names) && (has_header(doc[0]) || len(doc[0].names) > 0) && wf_rest(doc[1..]))
+}
+
+// A group's lines: `encode(header) + marker` (if any), then the encoded names.
+fn group_lines(t: seq<seq<int>>, m: int, g: Group) -> seq<seq<int>>
+  requires len(t) == 256 && group_bytes(g)
+{
+  match g.header {
+    Some(h) => [encode(t, h) + [m]] + encode_all(t, g.names),
+    None => encode_all(t, g.names),
+  }
+}
+
+fn groups_lines(t: seq<seq<int>>, m: int, doc: seq<Group>) -> seq<seq<seq<int>>>
+  requires len(t) == 256 && doc_bytes(doc)
+  decreases len(doc)
+{
+  if len(doc) == 0 { [] } else { [group_lines(t, m, doc[0])] + groups_lines(t, m, doc[1..]) }
+}
+
+// Groups separated by exactly one empty line.
+fn join_groups(gs: seq<seq<seq<int>>>) -> seq<seq<int>>
+  decreases len(gs)
+{
+  if len(gs) == 0 { [] }
+  else if len(gs) == 1 { gs[0] }
+  else { join_groups(gs[..len(gs) - 1]) + [empty_line()] + gs[len(gs) - 1] }
+}
+
+fn empty_line() -> seq<int> {
+  []
+}
+
+fn unparse_document(t: seq<seq<int>>, d: int, m: int, doc: seq<Group>) -> seq<int>
+  requires len(t) == 256 && doc_bytes(doc)
+{
+  unparse_lines(d, join_groups(groups_lines(t, m, doc)))
+}
+
+// ===========================================================================
+// The ready-made table: vls's (D9), and its pre-fix version (D10)
+// ===========================================================================
+
+fn hex_digit(v: int) -> int {
+  if v < 10 { 48 + v } else { 87 + v }
+}
+
+// `\` -> `\\`, LF -> `\n`, TAB -> `\t`, `:` -> `\:`, other printable ASCII
+// as itself, every other byte `\xHH` (lowercase).
+fn backslash_code(b: int) -> seq<int> {
+  if b == 92 { [92, 92] }
+  else if b == 10 { [92, 110] }
+  else if b == 9 { [92, 116] }
+  else if b == 58 { [92, 58] }
+  else if 32 <= b && b <= 126 { [b] }
+  else { [92, 120, hex_digit(b / 16), hex_digit(b % 16)] }
+}
+
+fn backslash_from(b: int) -> seq<seq<int>>
+  requires 0 <= b && b <= 256
+  decreases 256 - b
+{
+  if b == 256 { [] } else { [backslash_code(b)] + backslash_from(b + 1) }
+}
+
+// The table; delimiter LF (10), marker `:` (58).
+fn backslash_table() -> seq<seq<int>> {
+  backslash_from(0)
+}
+
+// vls's table before the fix of bug B1: `:` written as itself.
+fn prefix_code(b: int) -> seq<int> {
+  if b == 58 { [58] } else { backslash_code(b) }
+}
+
+fn prefix_from(b: int) -> seq<seq<int>>
+  requires 0 <= b && b <= 256
+  decreases 256 - b
+{
+  if b == 256 { [] } else { [prefix_code(b)] + prefix_from(b + 1) }
+}
+
+fn prefix_table() -> seq<seq<int>> {
+  prefix_from(0)
+}
+
+// <vc-helpers>
+// </vc-helpers>
+
+// ===========================================================================
+// Decoders (D5, D6): total on every input; their bodies are vericode
+// ===========================================================================
+
+fn decode_records(t: seq<seq<int>>, d: int, m: int, s: seq<int>) -> option.Option<seq<seq<int>>> {
+  // <vc-code>
+  option.None
+  // </vc-code>
+}
+
+fn decode_document(t: seq<seq<int>>, d: int, m: int, s: seq<int>) -> option.Option<seq<Group>> {
+  // <vc-code>
+  option.None
+  // </vc-code>
+}
+
+// ===========================================================================
+// Theorems (D5, D7-D10): statements frozen, proofs are vericode
+// ===========================================================================
+
+// Quod allows quantifiers in contracts only, so the predicates above are
+// recursive. R1 and R2 state what they mean, with quantifiers, exactly as
+// the Verus library writes them.
+
+// R1: codec_ok is C0-C4 (plus R: 256 codes of bytes, d and m bytes).
+lemma reading_codec_ok(t: seq<seq<int>>, d: int, m: int)
+  ensures codec_ok(t, d, m) == (len(t) == 256 && is_byte(d) && is_byte(m) && d != m
+    && (forall b in 0..256: len(t[b]) > 0 && t[b][0] != m
+          && (forall i in 0..len(t[b]): is_byte(t[b][i]) && t[b][i] != d))
+    && (forall b in 0..256: forall c in 0..256: b != c ==> !is_prefix(t[b], t[c])))
+{
+  // <vc-code>
+  // </vc-code>
+}
+
+// R2: wf_document is the three conditions of the Verus library.
+lemma reading_wf_document(doc: seq<Group>)
+  ensures wf_document(doc) == (
+    (forall i in 0..len(doc): forall j in 0..len(doc[i].names): len(doc[i].names[j]) > 0)
+    && (forall i in 1..len(doc): has_header(doc[i]))
+    && ((len(doc) > 0 && !has_header(doc[0])) ==> len(doc[0].names) > 0))
+{
+  // <vc-code>
+  // </vc-code>
+}
+
+// T1: the delimiter count of a record stream equals the number of records.
+lemma theorem_record_count(t: seq<seq<int>>, d: int, m: int, rs: seq<seq<int>>)
+  requires codec_ok(t, d, m) && all_bytes(rs)
+  ensures count_byte(unparse_records(t, d, rs), d) == len(rs)
+{
+  // <vc-code>
+  // </vc-code>
+}
+
+// T4: counting chunk by chunk gives the count of the whole.
+lemma theorem_count_concat(a: seq<int>, b: seq<int>, x: int)
+  ensures count_byte(a + b, x) == count_byte(a, x) + count_byte(b, x)
+{
+  // <vc-code>
+  // </vc-code>
+}
+
+// T2 (a): records round trip.
+lemma theorem_records_round_trip(t: seq<seq<int>>, d: int, m: int, rs: seq<seq<int>>)
+  requires codec_ok(t, d, m) && all_bytes(rs)
+  ensures decode_records(t, d, m, unparse_records(t, d, rs)) == option.Some(rs)
+{
+  // <vc-code>
+  // </vc-code>
+}
+
+// T2 (b): the record decoder is strict: what it accepts is an unparse.
+lemma theorem_records_strict(t: seq<seq<int>>, d: int, m: int, s: seq<int>)
+  requires codec_ok(t, d, m)
+  ensures match decode_records(t, d, m, s) {
+    Some(rs) => all_bytes(rs) && unparse_records(t, d, rs) == s,
+    None => true,
+  }
+{
+  // <vc-code>
+  // </vc-code>
+}
+
+// T2 (c): the record decoder rejects only what no record list unparses to.
+lemma theorem_records_none(t: seq<seq<int>>, d: int, m: int, s: seq<int>, rs: seq<seq<int>>)
+  requires codec_ok(t, d, m) && all_bytes(rs) && decode_records(t, d, m, s) == option.None
+  ensures unparse_records(t, d, rs) != s
+{
+  // <vc-code>
+  // </vc-code>
+}
+
+// T2 (d): record streams are injective (no value can forge or hide a record).
+lemma theorem_records_injective(t: seq<seq<int>>, d: int, m: int, x: seq<seq<int>>, y: seq<seq<int>>)
+  requires codec_ok(t, d, m) && all_bytes(x) && all_bytes(y)
+  requires unparse_records(t, d, x) == unparse_records(t, d, y)
+  ensures x == y
+{
+  // <vc-code>
+  // </vc-code>
+}
+
+// T3 (a): parse(unparse(x)) = x for every well-formed document.
+lemma theorem_document_round_trip(t: seq<seq<int>>, d: int, m: int, x: seq<Group>)
+  requires codec_ok(t, d, m) && doc_bytes(x) && wf_document(x)
+  ensures decode_document(t, d, m, unparse_document(t, d, m, x)) == option.Some(x)
+{
+  // <vc-code>
+  // </vc-code>
+}
+
+// T3 (b): the document decoder is strict: what it accepts is the unparse of
+// a well-formed document.
+lemma theorem_document_strict(t: seq<seq<int>>, d: int, m: int, s: seq<int>)
+  requires codec_ok(t, d, m)
+  ensures match decode_document(t, d, m, s) {
+    Some(x) => doc_bytes(x) && wf_document(x) && unparse_document(t, d, m, x) == s,
+    None => true,
+  }
+{
+  // <vc-code>
+  // </vc-code>
+}
+
+// T3 (c): the document decoder rejects only what no well-formed document
+// unparses to.
+lemma theorem_document_none(t: seq<seq<int>>, d: int, m: int, s: seq<int>, x: seq<Group>)
+  requires codec_ok(t, d, m) && doc_bytes(x) && wf_document(x)
+  requires decode_document(t, d, m, s) == option.None
+  ensures unparse_document(t, d, m, x) != s
+{
+  // <vc-code>
+  // </vc-code>
+}
+
+// T3 (d): different well-formed documents never print the same bytes (no
+// structure injection).
+lemma theorem_document_injective(t: seq<seq<int>>, d: int, m: int, x: seq<Group>, y: seq<Group>)
+  requires codec_ok(t, d, m) && doc_bytes(x) && wf_document(x) && doc_bytes(y) && wf_document(y)
+  requires unparse_document(t, d, m, x) == unparse_document(t, d, m, y)
+  ensures x == y
+{
+  // <vc-code>
+  // </vc-code>
+}
+
+// P1: the table holds backslash_code(b) at index b. (It makes the spec
+// tests below, which require this of `t`, not vacuous.)
+lemma theorem_backslash_table()
+  ensures len(backslash_table()) == 256
+  ensures forall b in 0..256: backslash_table()[b] == backslash_code(b)
+{
+  // <vc-code>
+  // </vc-code>
+}
+
+// P2 (D9): vls's table is a valid codec.
+lemma theorem_backslash_ok()
+  ensures codec_ok(backslash_table(), 10, 58)
+{
+  // <vc-code>
+  // </vc-code>
+}
+
+// P3 (D10, E4): the pre-fix table is rejected: C4 fails for byte `:`.
+lemma theorem_prefix_table_rejected()
+  ensures !codec_ok(prefix_table(), 10, 58)
+{
+  // <vc-code>
+  // </vc-code>
+}
+
+// ===========================================================================
+// Spec tests: the intent's examples about the model. Checked by Quod; they
+// never run. (Decoder examples: tests/test_examples.py.)
+// ===========================================================================
+
+// E1: records ["a<LF>b", "c"] print `a\nb<LF>c<LF>`, two delimiters (not 3).
+lemma spec_e1_records(t: seq<seq<int>>)
+  requires len(t) == 256 && (forall b in 0..256: t[b] == backslash_code(b))
+  ensures unparse_records(t, 10, [[97, 10, 98], [99]]) == [97, 92, 110, 98, 10, 99, 10]
+  ensures count_byte([97, 92, 110, 98, 10, 99, 10], 10) == 2
+{
+}
+
+// E2: [{-, [a]}, {x:, [b:]}] prints `a | | x\:: | b\:`; the forged reading
+// (header `x`, name `:`) prints differently.
+lemma spec_e2_document(t: seq<seq<int>>)
+  requires len(t) == 256 && (forall b in 0..256: t[b] == backslash_code(b))
+  ensures unparse_document(t, 10, 58, [Group(option.None, [[97]]), Group(option.Some([120, 58]), [[98, 58]])])
+    == [97, 10, 10, 120, 92, 58, 58, 10, 98, 92, 58, 10]
+  ensures unparse_document(t, 10, 58, [Group(option.None, [[97]]), Group(option.Some([120]), [[58]])])
+    != [97, 10, 10, 120, 92, 58, 58, 10, 98, 92, 58, 10]
+{
+}
+
+// E5: nothing prints nothing.
+lemma spec_e5_empty(t: seq<seq<int>>)
+  requires len(t) == 256 && (forall b in 0..256: t[b] == backslash_code(b))
+  ensures unparse_records(t, 10, []) == []
+  ensures unparse_document(t, 10, 58, []) == []
+{
+}
+
+// E6: one empty record prints one delimiter.
+lemma spec_e6_empty_record(t: seq<seq<int>>)
+  requires len(t) == 256 && (forall b in 0..256: t[b] == backslash_code(b))
+  ensures unparse_records(t, 10, [[]]) == [10]
+  ensures count_byte([10], 10) == 1
+{
+}
+
+// The conditions are satisfiable and the model is well defined on them:
+// the precondition of every theorem holds for a concrete input.
+lemma spec_wf_example()
+  ensures wf_document([Group(option.None, [[97]]), Group(option.Some([120, 58]), [[98, 58]])])
+  ensures !wf_document([Group(option.None, [])])
+  ensures !wf_document([Group(option.None, [[97]]), Group(option.None, [[98]])])
+  ensures !wf_document([Group(option.Some([100]), [[]])])
+{
+}
