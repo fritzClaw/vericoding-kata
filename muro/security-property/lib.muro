@@ -9,88 +9,1516 @@
 import "spec.muro"
 
 -- <vc-helpers>
+-- decoded lines: a value and whether it is a header (ends in the marker)
+data Ln : Type where
+  ln : Π (+ v : Bs) → Π (+ h : Bool) → Ln
+
+data Lns : Type where
+  lnil : Lns
+  lcons : Π (+ h : Ln) → Π (+ t : Lns) → Lns
+
+data OLn : Type where
+  lnone : OLn
+  lsome : Π (+ v : Ln) → OLn
+
+data OLns : Type where
+  lsnone : OLns
+  lssome : Π (+ v : Lns) → OLns
+
+data ONat : Type where
+  nnone : ONat
+  nsome : Π (+ v : Nat) → ONat
+
+-- Byte strings
+-- ------------
+
+def eq_bytes : run Π (+ a : Bs) → Π (+ b : Bs) → Bool :=
+  λ (+ a : Bs) → λ (+ b : Bs) →
+    match a motive (λ _ → Bool)
+      | bnil => (match b motive (λ _ → Bool) | bnil => true | bcons y ys => false)
+      | bcons x xs => (match b motive (λ _ → Bool) | bnil => false | bcons y ys => and (eqn x y) (eq_bytes xs ys))
+
+-- The index of the first code equal to p
+-- --------------------------------------
+
+def suc_opt : run Π (+ o : ONat) → ONat :=
+  λ (+ o : ONat) → match o motive (λ _ → ONat) | nnone => nnone | nsome k => nsome (suc k)
+
+def lookup_pick : run Π (+ e : Bool) → Π (+ r : ONat) → ONat :=
+  λ (+ e : Bool) → λ (+ r : ONat) → match e motive (λ _ → ONat) | true => nsome 0 | false => suc_opt r
+
+def lookup : run Π (+ t : Tab) → Π (+ p : Bs) → ONat :=
+  λ (+ t : Tab) → λ (+ p : Bs) →
+    match t motive (λ _ → ONat)
+      | tnil => nnone
+      | tcons h r => lookup_pick (eq_bytes h p) (lookup r p)
+
+-- The scanner of one line
+-- -----------------------
+-- sgo cur part: cur decoded so far, part the bytes of a code not yet
+-- complete; shd cur: a marker at a code boundary after cur, which must end
+-- the line; sbad: not a line of the codec.
+
+data St : Type where
+  sgo : Π (+ cur : Bs) → Π (+ part : Bs) → St
+  shd : Π (+ cur : Bs) → St
+  sbad : St
+
+def step_code : run Π (+ o : ONat) → Π (+ cur : Bs) → Π (+ p2 : Bs) → St :=
+  λ (+ o : ONat) → λ (+ cur : Bs) → λ (+ p2 : Bs) →
+    match o motive (λ _ → St)
+      | nnone => sgo cur p2
+      | nsome b => sgo (cat cur (bcons b bnil)) bnil
+
+def step_go : run Π (+ k : Bool) → Π (+ t : Tab) → Π (+ cur : Bs) → Π (+ p : Bs) → Π (+ x : Nat) → St :=
+  λ (+ k : Bool) → λ (+ t : Tab) → λ (+ cur : Bs) → λ (+ p : Bs) → λ (+ x : Nat) →
+    match k motive (λ _ → St)
+      | true => shd cur
+      | false => step_code (lookup t (cat p (bcons x bnil))) cur (cat p (bcons x bnil))
+
+def step : run Π (+ t : Tab) → Π (+ m : Nat) → Π (+ st : St) → Π (+ x : Nat) → St :=
+  λ (+ t : Tab) → λ (+ m : Nat) → λ (+ st : St) → λ (+ x : Nat) →
+    match st motive (λ _ → St)
+      | sgo cur p => step_go (and (is_empty p) (eqn x m)) t cur p x
+      | shd cur => sbad
+      | sbad => sbad
+
+def scan : run Π (+ l : Bs) → Π (+ t : Tab) → Π (+ m : Nat) → Π (+ st : St) → St :=
+  λ (+ l : Bs) → λ (+ t : Tab) → λ (+ m : Nat) → λ (+ st : St) →
+    match l motive (λ _ → St)
+      | bnil => st
+      | bcons x r => scan r t m (step t m st x)
+
+def fin_go : run Π (+ p : Bs) → Π (+ cur : Bs) → OLn :=
+  λ (+ p : Bs) → λ (+ cur : Bs) →
+    match p motive (λ _ → OLn) | bnil => lsome (ln cur false) | bcons h r => lnone
+
+def fin : run Π (+ st : St) → OLn :=
+  λ (+ st : St) →
+    match st motive (λ _ → OLn)
+      | sgo cur p => fin_go p cur
+      | shd cur => lsome (ln cur true)
+      | sbad => lnone
+
+def decode_line : run Π (+ c : Codec) → Π (+ l : Bs) → OLn :=
+  λ (+ c : Codec) → λ (+ l : Bs) → fin (scan l (table c) (marker c) (sgo bnil bnil))
+
+def cons_ln_go : run Π (+ x : Ln) → Π (+ r : OLns) → OLns :=
+  λ (+ x : Ln) → λ (+ r : OLns) → match r motive (λ _ → OLns) | lsnone => lsnone | lssome xs => lssome (lcons x xs)
+
+def cons_ln : run Π (+ o : OLn) → Π (+ r : OLns) → OLns :=
+  λ (+ o : OLn) → λ (+ r : OLns) → match o motive (λ _ → OLns) | lnone => lsnone | lsome x => cons_ln_go x r
+
+def decode_lines : run Π (+ c : Codec) → Π (+ ls : Tab) → OLns :=
+  λ (+ c : Codec) → λ (+ ls : Tab) →
+    match ls motive (λ _ → OLns)
+      | tnil => lssome lnil
+      | tcons l r => cons_ln (decode_line c l) (decode_lines c r)
+
+-- Lines: split at the delimiter
+-- -----------------------------
+
+def cons_line : run Π (+ l : Bs) → Π (+ r : OTab) → OTab :=
+  λ (+ l : Bs) → λ (+ r : OTab) → match r motive (λ _ → OTab) | tnone => tnone | tsome ls => tsome (tcons l ls)
+
+def split_end : run Π (+ cur : Bs) → OTab :=
+  λ (+ cur : Bs) → match cur motive (λ _ → OTab) | bnil => tsome tnil | bcons h t => tnone
+
+def split_acc : run Π (+ k : Bool) → Π (+ cur : Bs) → Π (+ x : Nat) → Bs :=
+  λ (+ k : Bool) → λ (+ cur : Bs) → λ (+ x : Nat) →
+    match k motive (λ _ → Bs) | true => bnil | false => cat cur (bcons x bnil)
+
+def split_post : run Π (+ k : Bool) → Π (+ cur : Bs) → Π (+ r : OTab) → OTab :=
+  λ (+ k : Bool) → λ (+ cur : Bs) → λ (+ r : OTab) →
+    match k motive (λ _ → OTab) | true => cons_line cur r | false => r
+
+-- the lines of s, each ended by d; cur is the line so far
+def split_lines : run Π (+ s : Bs) → Π (+ d : Nat) → Π (+ cur : Bs) → OTab :=
+  λ (+ s : Bs) → λ (+ d : Nat) → λ (+ cur : Bs) →
+    match s motive (λ _ → OTab)
+      | bnil => split_end cur
+      | bcons x r => split_post (eqn x d) cur (split_lines r d (split_acc (eqn x d) cur x))
+
+-- Records
+-- -------
+
+def plain_go : run Π (+ h : Bool) → Π (+ v : Bs) → Π (+ r : OTab) → OTab :=
+  λ (+ h : Bool) → λ (+ v : Bs) → λ (+ r : OTab) →
+    match h motive (λ _ → OTab) | true => tnone | false => cons_line v r
+
+def plain_ln : run Π (+ x : Ln) → Π (+ r : OTab) → OTab :=
+  λ (+ x : Ln) → λ (+ r : OTab) → match x motive (λ _ → OTab) | ln v h => plain_go h v r
+
+-- the values of lines none of which is a header
+def plain : run Π (+ lns : Lns) → OTab :=
+  λ (+ lns : Lns) →
+    match lns motive (λ _ → OTab) | lnil => tsome tnil | lcons x r => plain_ln x (plain r)
+
+def rec_lns : run Π (+ o : OLns) → OTab :=
+  λ (+ o : OLns) → match o motive (λ _ → OTab) | lsnone => tnone | lssome lns => plain lns
+
+def rec_lines : run Π (+ c : Codec) → Π (+ o : OTab) → OTab :=
+  λ (+ c : Codec) → λ (+ o : OTab) →
+    match o motive (λ _ → OTab) | tnone => tnone | tsome ls => rec_lns (decode_lines c ls)
+
+def decode0_records : run Π (+ c : Codec) → Π (+ s : Bs) → OTab :=
+  λ (+ c : Codec) → λ (+ s : Bs) → rec_lines c (split_lines s (delim c) bnil)
+
+def rec_guard : run Π (+ k : Bool) → Π (+ rs : Tab) → OTab :=
+  λ (+ k : Bool) → λ (+ rs : Tab) → match k motive (λ _ → OTab) | true => tsome rs | false => tnone
+
+-- keep a decoding only if it is made of bytes and prints back as s
+def rec_check : run Π (+ c : Codec) → Π (+ s : Bs) → Π (+ r : OTab) → OTab :=
+  λ (+ c : Codec) → λ (+ s : Bs) → λ (+ r : OTab) →
+    match r motive (λ _ → OTab)
+      | tnone => tnone
+      | tsome rs => rec_guard (and (all_bytes rs) (eq_bytes (unparse_records c rs) s)) rs
+
+-- Documents
+-- ---------
+-- pg lns sep reads lines inside a group (sep false: the rest of its names,
+-- then what follows) or just after a separator (sep true: a header must
+-- come); it answers the names left in the current group and the groups
+-- after it.
+
+data NsDoc : Type where
+  nsdoc : Π (+ ns : Tab) → Π (+ gs : Doc) → NsDoc
+
+data ONs : Type where
+  nsnone : ONs
+  nssome : Π (+ v : NsDoc) → ONs
+
+def pg_next_go : run Π (+ h : Bool) → Π (+ v : Bs) → Bool :=
+  λ (+ h : Bool) → λ (+ v : Bs) → match h motive (λ _ → Bool) | true => false | false => is_empty v
+
+def pg_next : run Π (+ sep : Bool) → Π (+ h : Bool) → Π (+ v : Bs) → Bool :=
+  λ (+ sep : Bool) → λ (+ h : Bool) → λ (+ v : Bs) →
+    match sep motive (λ _ → Bool) | true => false | false => pg_next_go h v
+
+def add_name_go : run Π (+ v : Bs) → Π (+ q : NsDoc) → ONs :=
+  λ (+ v : Bs) → λ (+ q : NsDoc) → match q motive (λ _ → ONs) | nsdoc ns gs => nssome (nsdoc (tcons v ns) gs)
+
+def add_name : run Π (+ v : Bs) → Π (+ r : ONs) → ONs :=
+  λ (+ v : Bs) → λ (+ r : ONs) → match r motive (λ _ → ONs) | nsnone => nsnone | nssome q => add_name_go v q
+
+def add_group_go : run Π (+ h : Hdr) → Π (+ q : NsDoc) → ONs :=
+  λ (+ h : Hdr) → λ (+ q : NsDoc) →
+    match q motive (λ _ → ONs) | nsdoc ns gs => nssome (nsdoc tnil (dcons (group h ns) gs))
+
+def add_group : run Π (+ h : Hdr) → Π (+ r : ONs) → ONs :=
+  λ (+ h : Hdr) → λ (+ r : ONs) → match r motive (λ _ → ONs) | nsnone => nsnone | nssome q => add_group_go h q
+
+def pg_in_go : run Π (+ e : Bool) → Π (+ v : Bs) → Π (+ r : ONs) → ONs :=
+  λ (+ e : Bool) → λ (+ v : Bs) → λ (+ r : ONs) → match e motive (λ _ → ONs) | true => r | false => add_name v r
+
+def pg_in : run Π (+ h : Bool) → Π (+ v : Bs) → Π (+ r : ONs) → ONs :=
+  λ (+ h : Bool) → λ (+ v : Bs) → λ (+ r : ONs) →
+    match h motive (λ _ → ONs) | true => nsnone | false => pg_in_go (is_empty v) v r
+
+def pg_sep : run Π (+ h : Bool) → Π (+ v : Bs) → Π (+ r : ONs) → ONs :=
+  λ (+ h : Bool) → λ (+ v : Bs) → λ (+ r : ONs) →
+    match h motive (λ _ → ONs) | true => add_group (hsome v) r | false => nsnone
+
+def pg_post_go : run Π (+ sep : Bool) → Π (+ h : Bool) → Π (+ v : Bs) → Π (+ r : ONs) → ONs :=
+  λ (+ sep : Bool) → λ (+ h : Bool) → λ (+ v : Bs) → λ (+ r : ONs) →
+    match sep motive (λ _ → ONs) | true => pg_sep h v r | false => pg_in h v r
+
+def pg_post : run Π (+ sep : Bool) → Π (+ x : Ln) → Π (+ r : ONs) → ONs :=
+  λ (+ sep : Bool) → λ (+ x : Ln) → λ (+ r : ONs) → match x motive (λ _ → ONs) | ln v h => pg_post_go sep h v r
+
+def pg_end : run Π (+ sep : Bool) → ONs :=
+  λ (+ sep : Bool) → match sep motive (λ _ → ONs) | true => nsnone | false => nssome (nsdoc tnil dnil)
+
+def ln_next : run Π (+ sep : Bool) → Π (+ x : Ln) → Bool :=
+  λ (+ sep : Bool) → λ (+ x : Ln) → match x motive (λ _ → Bool) | ln v h => pg_next sep h v
+
+def pg : run Π (+ lns : Lns) → Π (+ sep : Bool) → ONs :=
+  λ (+ lns : Lns) → λ (+ sep : Bool) →
+    match lns motive (λ _ → ONs)
+      | lnil => pg_end sep
+      | lcons x r => pg_post sep x (pg r (ln_next sep x))
+
+def dfirst_go : run Π (+ q : NsDoc) → Π (+ h : Hdr) → Π (+ pre : Tab) → ODoc :=
+  λ (+ q : NsDoc) → λ (+ h : Hdr) → λ (+ pre : Tab) →
+    match q motive (λ _ → ODoc) | nsdoc ns gs => dsome (dcons (group h (cat_lines pre ns)) gs)
+
+def dfirst : run Π (+ h : Hdr) → Π (+ pre : Tab) → Π (+ r : ONs) → ODoc :=
+  λ (+ h : Hdr) → λ (+ pre : Tab) → λ (+ r : ONs) →
+    match r motive (λ _ → ODoc) | nsnone => dnone | nssome q => dfirst_go q h pre
+
+def dstart_go : run Π (+ e : Bool) → Π (+ v : Bs) → Π (+ r : ONs) → ODoc :=
+  λ (+ e : Bool) → λ (+ v : Bs) → λ (+ r : ONs) →
+    match e motive (λ _ → ODoc) | true => dnone | false => dfirst hnone (tcons v tnil) r
+
+def dstart_ln : run Π (+ h : Bool) → Π (+ v : Bs) → Π (+ r : ONs) → ODoc :=
+  λ (+ h : Bool) → λ (+ v : Bs) → λ (+ r : ONs) →
+    match h motive (λ _ → ODoc) | true => dfirst (hsome v) tnil r | false => dstart_go (is_empty v) v r
+
+def dstart_post : run Π (+ x : Ln) → Π (+ r : ONs) → ODoc :=
+  λ (+ x : Ln) → λ (+ r : ONs) → match x motive (λ _ → ODoc) | ln v h => dstart_ln h v r
+
+-- the document of the lines: an optional first group without a header,
+-- then groups after one empty line each
+def dstart : run Π (+ lns : Lns) → ODoc :=
+  λ (+ lns : Lns) →
+    match lns motive (λ _ → ODoc) | lnil => dsome dnil | lcons x r => dstart_post x (pg r false)
+
+def doc_lns : run Π (+ o : OLns) → ODoc :=
+  λ (+ o : OLns) → match o motive (λ _ → ODoc) | lsnone => dnone | lssome lns => dstart lns
+
+def doc_lines : run Π (+ c : Codec) → Π (+ o : OTab) → ODoc :=
+  λ (+ c : Codec) → λ (+ o : OTab) →
+    match o motive (λ _ → ODoc) | tnone => dnone | tsome ls => doc_lns (decode_lines c ls)
+
+def decode0_document : run Π (+ c : Codec) → Π (+ s : Bs) → ODoc :=
+  λ (+ c : Codec) → λ (+ s : Bs) → doc_lines c (split_lines s (delim c) bnil)
+
+def doc_guard : run Π (+ k : Bool) → Π (+ x : Doc) → ODoc :=
+  λ (+ k : Bool) → λ (+ x : Doc) → match k motive (λ _ → ODoc) | true => dsome x | false => dnone
+
+-- keep a decoding only if it is well-formed, made of bytes, and prints
+-- back as s
+def doc_check : run Π (+ c : Codec) → Π (+ s : Bs) → Π (+ r : ODoc) → ODoc :=
+  λ (+ c : Codec) → λ (+ s : Bs) → λ (+ r : ODoc) →
+    match r motive (λ _ → ODoc)
+      | dnone => dnone
+      | dsome x => doc_guard (and (doc_bytes x) (and (wf_document x) (eq_bytes (unparse_document c x) s))) x
+
+-- Proof helpers
+-- =============
+-- Lemmas read {computation ≡ result}: `rewrite` turns the left side into
+-- the right one. A match whose other arguments mention the scrutinee takes
+-- them in its motive.
+
+-- Bool and Nat
+-- ------------
+
+def ft : evidence Π (e : {false ≡ true : Bool}) → Empty :=
+  λ (e : {false ≡ true : Bool}) →
+    rewrite e motive (λ b → (match b motive (λ _ → Type) | true => Unit | false => Empty)) in tt
+
+def tf : evidence Π (e : {true ≡ false : Bool}) → Empty :=
+  λ (e : {true ≡ false : Bool}) →
+    rewrite e motive (λ b → (match b motive (λ _ → Type) | true => Empty | false => Unit)) in tt
+
+def trans : evidence Π (-A : Type) → Π (-x : A) → Π (-y : A) → Π (-z : A) →
+                      Π (e1 : {x ≡ y : A}) → Π (e2 : {y ≡ z : A}) → {x ≡ z : A} :=
+  λ (-A : Type) → λ (-x : A) → λ (-y : A) → λ (-z : A) → λ (e1 : {x ≡ y : A}) → λ (e2 : {y ≡ z : A}) →
+    rewrite e1 motive (λ w → {w ≡ z : A}) in e2
+
+def bool_clash : evidence Π (-a : Bool) → Π (et : {a ≡ true : Bool}) → Π (ef : {a ≡ false : Bool}) → Empty :=
+  λ (-a : Bool) → λ (et : {a ≡ true : Bool}) → λ (ef : {a ≡ false : Bool}) →
+    tf (trans Bool true a false (sym Bool a true et) ef)
+
+def and_l : evidence Π (a : Bool) → Π (-b : Bool) → Π (e : {and a b ≡ true : Bool}) → {a ≡ true : Bool} :=
+  λ (a : Bool) → λ (-b : Bool) →
+    match a motive (λ z → Π (e : {and z b ≡ true : Bool}) → {z ≡ true : Bool})
+      | true => λ (e : {and true b ≡ true : Bool}) → refl
+      | false => λ (e : {and false b ≡ true : Bool}) → matchEmpty (ft e) motive (λ _ → {false ≡ true : Bool})
+
+def and_r : evidence Π (a : Bool) → Π (-b : Bool) → Π (e : {and a b ≡ true : Bool}) → {b ≡ true : Bool} :=
+  λ (a : Bool) → λ (-b : Bool) →
+    match a motive (λ z → Π (e : {and z b ≡ true : Bool}) → {b ≡ true : Bool})
+      | true => λ (e : {and true b ≡ true : Bool}) → e
+      | false => λ (e : {and false b ≡ true : Bool}) → matchEmpty (ft e) motive (λ _ → {b ≡ true : Bool})
+
+def and_i : evidence Π (a : Bool) → Π (-b : Bool) → Π (ea : {a ≡ true : Bool}) → Π (eb : {b ≡ true : Bool}) →
+                      {and a b ≡ true : Bool} :=
+  λ (a : Bool) → λ (-b : Bool) →
+    match a motive (λ z → Π (ea : {z ≡ true : Bool}) → Π (eb : {b ≡ true : Bool}) → {and z b ≡ true : Bool})
+      | true => λ (ea : {true ≡ true : Bool}) → λ (eb : {b ≡ true : Bool}) → eb
+      | false => λ (ea : {false ≡ true : Bool}) → λ (eb : {b ≡ true : Bool}) →
+          matchEmpty (ft ea) motive (λ _ → {and false b ≡ true : Bool})
+
+def not_t : evidence Π (a : Bool) → Π (e : {not a ≡ true : Bool}) → {a ≡ false : Bool} :=
+  λ (a : Bool) →
+    match a motive (λ z → Π (e : {not z ≡ true : Bool}) → {z ≡ false : Bool})
+      | true => λ (e : {not true ≡ true : Bool}) → matchEmpty (ft e) motive (λ _ → {true ≡ false : Bool})
+      | false => λ (e : {not false ≡ true : Bool}) → refl
+
+def not_f : evidence Π (a : Bool) → Π (e : {a ≡ false : Bool}) → {not a ≡ true : Bool} :=
+  λ (a : Bool) →
+    match a motive (λ z → Π (e : {z ≡ false : Bool}) → {not z ≡ true : Bool})
+      | true => λ (e : {true ≡ false : Bool}) → matchEmpty (tf e) motive (λ _ → {not true ≡ true : Bool})
+      | false => λ (e : {false ≡ false : Bool}) → refl
+
+def eqn_refl : evidence Π (x : Nat) → {eqn x x ≡ true : Bool} :=
+  λ (x : Nat) →
+    match x motive (λ z → {eqn z z ≡ true : Bool})
+      | 0 => refl
+      | suc p => eqn_refl p
+
+def eqn_sound : evidence Π (x : Nat) → Π (y : Nat) → Π (e : {eqn x y ≡ true : Bool}) → {x ≡ y : Nat} :=
+  λ (x : Nat) →
+    match x motive (λ z → Π (y : Nat) → Π (e : {eqn z y ≡ true : Bool}) → {z ≡ y : Nat})
+      | 0 => λ (y : Nat) →
+          (match y motive (λ w → Π (e : {eqn 0 w ≡ true : Bool}) → {0 ≡ w : Nat})
+            | 0 => λ (e : {eqn 0 0 ≡ true : Bool}) → refl
+            | suc q => λ (e : {eqn 0 (suc q) ≡ true : Bool}) → matchEmpty (ft e) motive (λ _ → {0 ≡ suc q : Nat}))
+      | suc p => λ (y : Nat) →
+          (match y motive (λ w → Π (e : {eqn (suc p) w ≡ true : Bool}) → {suc p ≡ w : Nat})
+            | 0 => λ (e : {eqn (suc p) 0 ≡ true : Bool}) → matchEmpty (ft e) motive (λ _ → {suc p ≡ 0 : Nat})
+            | suc q => λ (e : {eqn (suc p) (suc q) ≡ true : Bool}) →
+                rewrite eqn_sound p q e motive (λ v → {suc v ≡ suc q : Nat}) in refl)
+
+def eqn_sym : evidence Π (x : Nat) → Π (y : Nat) → {eqn x y ≡ eqn y x : Bool} :=
+  λ (x : Nat) →
+    match x motive (λ z → Π (y : Nat) → {eqn z y ≡ eqn y z : Bool})
+      | 0 => λ (y : Nat) →
+          (match y motive (λ w → {eqn 0 w ≡ eqn w 0 : Bool}) | 0 => refl | suc q => refl)
+      | suc p => λ (y : Nat) →
+          (match y motive (λ w → {eqn (suc p) w ≡ eqn w (suc p) : Bool})
+            | 0 => refl
+            | suc q => eqn_sym p q)
+
+-- Byte strings
+-- ------------
+
+def btail : run Π (s : Bs) → Bs :=
+  λ (s : Bs) → match s motive (λ _ → Bs) | bnil => bnil | bcons h t => t
+
+def cat_nil : evidence Π (+ a : Bs) → {cat a bnil ≡ a : Bs} :=
+  λ (+ a : Bs) →
+    match a motive (λ z → {cat z bnil ≡ z : Bs})
+      | bnil => refl
+      | bcons h t => rewrite cat_nil t motive (λ z → {bcons h z ≡ bcons h t : Bs}) in refl
+
+def cat_assoc : evidence Π (+ a : Bs) → Π (-b : Bs) → Π (-c : Bs) → {cat (cat a b) c ≡ cat a (cat b c) : Bs} :=
+  λ (+ a : Bs) → λ (-b : Bs) → λ (-c : Bs) →
+    match a motive (λ z → {cat (cat z b) c ≡ cat z (cat b c) : Bs})
+      | bnil => refl
+      | bcons h t => rewrite cat_assoc t b c motive (λ z → {bcons h z ≡ bcons h (cat t (cat b c)) : Bs}) in refl
+
+def cat_lines_nil : evidence Π (+ a : Tab) → {cat_lines a tnil ≡ a : Tab} :=
+  λ (+ a : Tab) →
+    match a motive (λ z → {cat_lines z tnil ≡ z : Tab})
+      | tnil => refl
+      | tcons h t => rewrite cat_lines_nil t motive (λ z → {tcons h z ≡ tcons h t : Tab}) in refl
+
+def eq_bytes_refl : evidence Π (+ a : Bs) → {eq_bytes a a ≡ true : Bool} :=
+  λ (+ a : Bs) →
+    match a motive (λ z → {eq_bytes z z ≡ true : Bool})
+      | bnil => refl
+      | bcons x xs =>
+          rewrite eqn_refl x motive (λ k → {and k (eq_bytes xs xs) ≡ true : Bool}) in eq_bytes_refl xs
+
+def eq_bytes_sound : evidence Π (+ a : Bs) → Π (+ b : Bs) → Π (e : {eq_bytes a b ≡ true : Bool}) → {a ≡ b : Bs} :=
+  λ (+ a : Bs) →
+    match a motive (λ z → Π (+ b : Bs) → Π (e : {eq_bytes z b ≡ true : Bool}) → {z ≡ b : Bs})
+      | bnil => λ (+ b : Bs) →
+          (match b motive (λ w → Π (e : {eq_bytes bnil w ≡ true : Bool}) → {bnil ≡ w : Bs})
+            | bnil => λ (e : {eq_bytes bnil bnil ≡ true : Bool}) → refl
+            | bcons y ys => λ (e : {eq_bytes bnil (bcons y ys) ≡ true : Bool}) →
+                matchEmpty (ft e) motive (λ _ → {bnil ≡ bcons y ys : Bs}))
+      | bcons x xs => λ (+ b : Bs) →
+          (match b motive (λ w → Π (e : {eq_bytes (bcons x xs) w ≡ true : Bool}) → {bcons x xs ≡ w : Bs})
+            | bnil => λ (e : {eq_bytes (bcons x xs) bnil ≡ true : Bool}) →
+                matchEmpty (ft e) motive (λ _ → {bcons x xs ≡ bnil : Bs})
+            | bcons y ys => λ (e : {eq_bytes (bcons x xs) (bcons y ys) ≡ true : Bool}) →
+                rewrite eqn_sound x y (and_l (eqn x y) (eq_bytes xs ys) e) motive (λ v → {bcons v xs ≡ bcons y ys : Bs}) in
+                rewrite eq_bytes_sound xs ys (and_r (eqn x y) (eq_bytes xs ys) e) motive (λ v → {bcons y v ≡ bcons y ys : Bs}) in
+                refl)
+
+-- eq_bytes is false when equality is absurd
+def eqb_false : evidence Π (+ a : Bs) → Π (+ b : Bs) → Π (f : Π (e : {a ≡ b : Bs}) → Empty) → {eq_bytes a b ≡ false : Bool} :=
+  λ (+ a : Bs) → λ (+ b : Bs) → λ (f : Π (e : {a ≡ b : Bs}) → Empty) →
+    (match eq_bytes a b motive (λ k → Π (ek : {eq_bytes a b ≡ k : Bool}) → {k ≡ false : Bool})
+      | true => λ (ek : {eq_bytes a b ≡ true : Bool}) →
+          matchEmpty (f (eq_bytes_sound a b ek)) motive (λ _ → {true ≡ false : Bool})
+      | false => λ (ek : {eq_bytes a b ≡ false : Bool}) → refl)
+    refl
+
+-- a string is not a proper prefix of itself
+def cat_ne : evidence Π (+ p : Bs) → Π (+ y : Nat) → Π (+ q : Bs) → Π (e : {cat p (bcons y q) ≡ p : Bs}) → Empty :=
+  λ (+ p : Bs) → λ (+ y : Nat) → λ (+ q : Bs) →
+    match p motive (λ z → Π (e : {cat z (bcons y q) ≡ z : Bs}) → Empty)
+      | bnil => λ (e : {cat bnil (bcons y q) ≡ bnil : Bs}) →
+          rewrite e motive (λ z → (match z motive (λ _ → Type) | bnil => Unit | bcons u w => Empty)) in tt
+      | bcons h r => λ (e : {cat (bcons h r) (bcons y q) ≡ bcons h r : Bs}) →
+          cat_ne r y q (cong Bs Bs btail (bcons h (cat r (bcons y q))) (bcons h r) e)
+
+def prefix_refl : evidence Π (+ x : Bs) → {is_prefix x x ≡ true : Bool} :=
+  λ (+ x : Bs) →
+    match x motive (λ z → {is_prefix z z ≡ true : Bool})
+      | bnil => refl
+      | bcons h t => and_i (eqn h h) (is_prefix t t) (eqn_refl h) (prefix_refl t)
+
+def prefix_cat : evidence Π (+ a : Bs) → Π (-b : Bs) → {is_prefix a (cat a b) ≡ true : Bool} :=
+  λ (+ a : Bs) → λ (-b : Bs) →
+    match a motive (λ z → {is_prefix z (cat z b) ≡ true : Bool})
+      | bnil => refl
+      | bcons h t => and_i (eqn h h) (is_prefix t (cat t b)) (eqn_refl h) (prefix_cat t b)
+
+-- a is a prefix of b, given cat a q ≡ b
+def prefix_of : evidence Π (+ a : Bs) → Π (+ q : Bs) → Π (+ b : Bs) → Π (e : {cat a q ≡ b : Bs}) →
+                          {is_prefix a b ≡ true : Bool} :=
+  λ (+ a : Bs) → λ (+ q : Bs) → λ (+ b : Bs) → λ (e : {cat a q ≡ b : Bs}) →
+    rewrite sym Bs (cat a q) b e motive (λ z → {is_prefix a z ≡ true : Bool}) in prefix_cat a q
+
+-- Counting (T4)
+-- -------------
+
+def count_bump : evidence Π (k : Bool) → Π (-p : Nat) → Π (-q : Nat) → {bump k (plus p q) ≡ plus (bump k p) q : Nat} :=
+  λ (k : Bool) → λ (-p : Nat) → λ (-q : Nat) →
+    match k motive (λ z → {bump z (plus p q) ≡ plus (bump z p) q : Nat})
+      | true => refl
+      | false => refl
+
+-- The codec's conditions
+-- ----------------------
+
+def ok_r1 : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+    {and (is_byte d) (and (is_byte m) (and (not (eqn d m)) (and (codes_ok d m t) (prefix_free t)))) ≡ true : Bool} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) →
+    and_r (eqn (len_lines t) 256) (and (is_byte d) (and (is_byte m) (and (not (eqn d m)) (and (codes_ok d m t) (prefix_free t))))) ok
+
+def ok_r2 : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+    {and (is_byte m) (and (not (eqn d m)) (and (codes_ok d m t) (prefix_free t))) ≡ true : Bool} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) →
+    and_r (is_byte d) (and (is_byte m) (and (not (eqn d m)) (and (codes_ok d m t) (prefix_free t)))) (ok_r1 t d m ok)
+
+def ok_r3 : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+    {and (not (eqn d m)) (and (codes_ok d m t) (prefix_free t)) ≡ true : Bool} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) →
+    and_r (is_byte m) (and (not (eqn d m)) (and (codes_ok d m t) (prefix_free t))) (ok_r2 t d m ok)
+
+def ok_r4 : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+    {and (codes_ok d m t) (prefix_free t) ≡ true : Bool} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) →
+    and_r (not (eqn d m)) (and (codes_ok d m t) (prefix_free t)) (ok_r3 t d m ok)
+
+def ok_len : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+    {eqn (len_lines t) 256 ≡ true : Bool} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) →
+    and_l (eqn (len_lines t) 256) (and (is_byte d) (and (is_byte m) (and (not (eqn d m)) (and (codes_ok d m t) (prefix_free t))))) ok
+
+def ok_bd : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+    {is_byte d ≡ true : Bool} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) →
+    and_l (is_byte d) (and (is_byte m) (and (not (eqn d m)) (and (codes_ok d m t) (prefix_free t)))) (ok_r1 t d m ok)
+
+def ok_bm : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+    {is_byte m ≡ true : Bool} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) →
+    and_l (is_byte m) (and (not (eqn d m)) (and (codes_ok d m t) (prefix_free t))) (ok_r2 t d m ok)
+
+def ok_ne : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+    {not (eqn d m) ≡ true : Bool} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) →
+    and_l (not (eqn d m)) (and (codes_ok d m t) (prefix_free t)) (ok_r3 t d m ok)
+
+def ok_codes : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+    {codes_ok d m t ≡ true : Bool} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) →
+    and_l (codes_ok d m t) (prefix_free t) (ok_r4 t d m ok)
+
+def ok_pf : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+    {prefix_free t ≡ true : Bool} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) →
+    and_r (codes_ok d m t) (prefix_free t) (ok_r4 t d m ok)
+
+-- a byte is an index of the table
+def byte_lt : evidence Π (+ t : Tab) → Π (+ b : Nat) → Π (e : {eqn (len_lines t) 256 ≡ true : Bool}) →
+                        Π (bb : {is_byte b ≡ true : Bool}) → {leb (suc b) (len_lines t) ≡ true : Bool} :=
+  λ (+ t : Tab) → λ (+ b : Nat) → λ (e : {eqn (len_lines t) 256 ≡ true : Bool}) → λ (bb : {is_byte b ≡ true : Bool}) →
+    rewrite eqn_sound (len_lines t) 256 e motive (λ z → {leb (suc b) z ≡ true : Bool}) in bb
+
+-- every code meets C1 C2 C4 and R
+def codes_nth : evidence Π (+ d : Nat) → Π (+ m : Nat) → Π (+ t : Tab) → Π (+ b : Nat) →
+                          Π (h : {codes_ok d m t ≡ true : Bool}) → Π (lt : {leb (suc b) (len_lines t) ≡ true : Bool}) →
+                          {code_ok d m (nth t b) ≡ true : Bool} :=
+  λ (+ d : Nat) → λ (+ m : Nat) → λ (+ t : Tab) →
+    match t motive (λ z → Π (+ b : Nat) → Π (h : {codes_ok d m z ≡ true : Bool}) →
+                          Π (lt : {leb (suc b) (len_lines z) ≡ true : Bool}) → {code_ok d m (nth z b) ≡ true : Bool})
+      | tnil => λ (+ b : Nat) → λ (h : {codes_ok d m tnil ≡ true : Bool}) → λ (lt : {leb (suc b) (len_lines tnil) ≡ true : Bool}) →
+          matchEmpty (ft lt) motive (λ _ → {code_ok d m (nth tnil b) ≡ true : Bool})
+      | tcons x r => λ (+ b : Nat) →
+          (match b motive (λ w → Π (h : {codes_ok d m (tcons x r) ≡ true : Bool}) →
+                                 Π (lt : {leb (suc w) (len_lines (tcons x r)) ≡ true : Bool}) →
+                                 {code_ok d m (nth (tcons x r) w) ≡ true : Bool})
+            | 0 => λ (h : {codes_ok d m (tcons x r) ≡ true : Bool}) → λ (lt : {leb (suc 0) (len_lines (tcons x r)) ≡ true : Bool}) →
+                and_l (code_ok d m x) (codes_ok d m r) h
+            | suc p => λ (h : {codes_ok d m (tcons x r) ≡ true : Bool}) →
+                λ (lt : {leb (suc (suc p)) (len_lines (tcons x r)) ≡ true : Bool}) →
+                codes_nth d m r p (and_r (code_ok d m x) (codes_ok d m r) h) lt)
+
+-- x is not a prefix of an entry of ys, nor the converse
+def np1 : evidence Π (+ x : Bs) → Π (+ ys : Tab) → Π (+ j : Nat) → Π (h : {none_prefix x ys ≡ true : Bool}) →
+                    Π (lt : {leb (suc j) (len_lines ys) ≡ true : Bool}) → {is_prefix x (nth ys j) ≡ false : Bool} :=
+  λ (+ x : Bs) → λ (+ ys : Tab) →
+    match ys motive (λ z → Π (+ j : Nat) → Π (h : {none_prefix x z ≡ true : Bool}) →
+                           Π (lt : {leb (suc j) (len_lines z) ≡ true : Bool}) → {is_prefix x (nth z j) ≡ false : Bool})
+      | tnil => λ (+ j : Nat) → λ (h : {none_prefix x tnil ≡ true : Bool}) → λ (lt : {leb (suc j) (len_lines tnil) ≡ true : Bool}) →
+          matchEmpty (ft lt) motive (λ _ → {is_prefix x (nth tnil j) ≡ false : Bool})
+      | tcons y r => λ (+ j : Nat) →
+          (match j motive (λ w → Π (h : {none_prefix x (tcons y r) ≡ true : Bool}) →
+                                 Π (lt : {leb (suc w) (len_lines (tcons y r)) ≡ true : Bool}) →
+                                 {is_prefix x (nth (tcons y r) w) ≡ false : Bool})
+            | 0 => λ (h : {none_prefix x (tcons y r) ≡ true : Bool}) → λ (lt : {leb (suc 0) (len_lines (tcons y r)) ≡ true : Bool}) →
+                not_t (is_prefix x y) (and_l (not (is_prefix x y)) (and (not (is_prefix y x)) (none_prefix x r)) h)
+            | suc p => λ (h : {none_prefix x (tcons y r) ≡ true : Bool}) →
+                λ (lt : {leb (suc (suc p)) (len_lines (tcons y r)) ≡ true : Bool}) →
+                np1 x r p (and_r (not (is_prefix y x)) (none_prefix x r)
+                  (and_r (not (is_prefix x y)) (and (not (is_prefix y x)) (none_prefix x r)) h)) lt)
+
+def np2 : evidence Π (+ x : Bs) → Π (+ ys : Tab) → Π (+ j : Nat) → Π (h : {none_prefix x ys ≡ true : Bool}) →
+                    Π (lt : {leb (suc j) (len_lines ys) ≡ true : Bool}) → {is_prefix (nth ys j) x ≡ false : Bool} :=
+  λ (+ x : Bs) → λ (+ ys : Tab) →
+    match ys motive (λ z → Π (+ j : Nat) → Π (h : {none_prefix x z ≡ true : Bool}) →
+                           Π (lt : {leb (suc j) (len_lines z) ≡ true : Bool}) → {is_prefix (nth z j) x ≡ false : Bool})
+      | tnil => λ (+ j : Nat) → λ (h : {none_prefix x tnil ≡ true : Bool}) → λ (lt : {leb (suc j) (len_lines tnil) ≡ true : Bool}) →
+          matchEmpty (ft lt) motive (λ _ → {is_prefix (nth tnil j) x ≡ false : Bool})
+      | tcons y r => λ (+ j : Nat) →
+          (match j motive (λ w → Π (h : {none_prefix x (tcons y r) ≡ true : Bool}) →
+                                 Π (lt : {leb (suc w) (len_lines (tcons y r)) ≡ true : Bool}) →
+                                 {is_prefix (nth (tcons y r) w) x ≡ false : Bool})
+            | 0 => λ (h : {none_prefix x (tcons y r) ≡ true : Bool}) → λ (lt : {leb (suc 0) (len_lines (tcons y r)) ≡ true : Bool}) →
+                not_t (is_prefix y x) (and_l (not (is_prefix y x)) (none_prefix x r)
+                  (and_r (not (is_prefix x y)) (and (not (is_prefix y x)) (none_prefix x r)) h))
+            | suc p => λ (h : {none_prefix x (tcons y r) ≡ true : Bool}) →
+                λ (lt : {leb (suc (suc p)) (len_lines (tcons y r)) ≡ true : Bool}) →
+                np2 x r p (and_r (not (is_prefix y x)) (none_prefix x r)
+                  (and_r (not (is_prefix x y)) (and (not (is_prefix y x)) (none_prefix x r)) h)) lt)
+
+-- C3 by index: the code at b is not a prefix of the code at another index b2
+def pf_nth : evidence Π (+ t : Tab) → Π (+ b : Nat) → Π (+ b2 : Nat) → Π (h : {prefix_free t ≡ true : Bool}) →
+                       Π (lt1 : {leb (suc b) (len_lines t) ≡ true : Bool}) → Π (lt2 : {leb (suc b2) (len_lines t) ≡ true : Bool}) →
+                       Π (ne : {eqn b b2 ≡ false : Bool}) → {is_prefix (nth t b) (nth t b2) ≡ false : Bool} :=
+  λ (+ t : Tab) →
+    match t motive (λ z → Π (+ b : Nat) → Π (+ b2 : Nat) → Π (h : {prefix_free z ≡ true : Bool}) →
+                          Π (lt1 : {leb (suc b) (len_lines z) ≡ true : Bool}) → Π (lt2 : {leb (suc b2) (len_lines z) ≡ true : Bool}) →
+                          Π (ne : {eqn b b2 ≡ false : Bool}) → {is_prefix (nth z b) (nth z b2) ≡ false : Bool})
+      | tnil => λ (+ b : Nat) → λ (+ b2 : Nat) → λ (h : {prefix_free tnil ≡ true : Bool}) →
+          λ (lt1 : {leb (suc b) (len_lines tnil) ≡ true : Bool}) → λ (lt2 : {leb (suc b2) (len_lines tnil) ≡ true : Bool}) →
+          λ (ne : {eqn b b2 ≡ false : Bool}) →
+          matchEmpty (ft lt1) motive (λ _ → {is_prefix (nth tnil b) (nth tnil b2) ≡ false : Bool})
+      | tcons x r => λ (+ b : Nat) →
+          (match b motive (λ u → Π (+ b2 : Nat) → Π (h : {prefix_free (tcons x r) ≡ true : Bool}) →
+                Π (lt1 : {leb (suc u) (len_lines (tcons x r)) ≡ true : Bool}) →
+                Π (lt2 : {leb (suc b2) (len_lines (tcons x r)) ≡ true : Bool}) →
+                Π (ne : {eqn u b2 ≡ false : Bool}) → {is_prefix (nth (tcons x r) u) (nth (tcons x r) b2) ≡ false : Bool})
+            | 0 => λ (+ b2 : Nat) →
+                (match b2 motive (λ v → Π (h : {prefix_free (tcons x r) ≡ true : Bool}) →
+                      Π (lt1 : {leb (suc 0) (len_lines (tcons x r)) ≡ true : Bool}) →
+                      Π (lt2 : {leb (suc v) (len_lines (tcons x r)) ≡ true : Bool}) →
+                      Π (ne : {eqn 0 v ≡ false : Bool}) → {is_prefix (nth (tcons x r) 0) (nth (tcons x r) v) ≡ false : Bool})
+                  | 0 => λ (h : {prefix_free (tcons x r) ≡ true : Bool}) →
+                      λ (lt1 : {leb (suc 0) (len_lines (tcons x r)) ≡ true : Bool}) →
+                      λ (lt2 : {leb (suc 0) (len_lines (tcons x r)) ≡ true : Bool}) → λ (ne : {eqn 0 0 ≡ false : Bool}) →
+                      matchEmpty (tf ne) motive (λ _ → {is_prefix (nth (tcons x r) 0) (nth (tcons x r) 0) ≡ false : Bool})
+                  | suc q => λ (h : {prefix_free (tcons x r) ≡ true : Bool}) →
+                      λ (lt1 : {leb (suc 0) (len_lines (tcons x r)) ≡ true : Bool}) →
+                      λ (lt2 : {leb (suc (suc q)) (len_lines (tcons x r)) ≡ true : Bool}) → λ (ne : {eqn 0 (suc q) ≡ false : Bool}) →
+                      np1 x r q (and_l (none_prefix x r) (prefix_free r) h) lt2)
+            | suc p => λ (+ b2 : Nat) →
+                (match b2 motive (λ v → Π (h : {prefix_free (tcons x r) ≡ true : Bool}) →
+                      Π (lt1 : {leb (suc (suc p)) (len_lines (tcons x r)) ≡ true : Bool}) →
+                      Π (lt2 : {leb (suc v) (len_lines (tcons x r)) ≡ true : Bool}) →
+                      Π (ne : {eqn (suc p) v ≡ false : Bool}) → {is_prefix (nth (tcons x r) (suc p)) (nth (tcons x r) v) ≡ false : Bool})
+                  | 0 => λ (h : {prefix_free (tcons x r) ≡ true : Bool}) →
+                      λ (lt1 : {leb (suc (suc p)) (len_lines (tcons x r)) ≡ true : Bool}) →
+                      λ (lt2 : {leb (suc 0) (len_lines (tcons x r)) ≡ true : Bool}) → λ (ne : {eqn (suc p) 0 ≡ false : Bool}) →
+                      np2 x r p (and_l (none_prefix x r) (prefix_free r) h) lt1
+                  | suc q => λ (h : {prefix_free (tcons x r) ≡ true : Bool}) →
+                      λ (lt1 : {leb (suc (suc p)) (len_lines (tcons x r)) ≡ true : Bool}) →
+                      λ (lt2 : {leb (suc (suc q)) (len_lines (tcons x r)) ≡ true : Bool}) →
+                      λ (ne : {eqn (suc p) (suc q) ≡ false : Bool}) →
+                      pf_nth r p q (and_r (none_prefix x r) (prefix_free r) h) lt1 lt2 ne))
+
+-- the parts of code_ok
+def cok_ne : evidence Π (+ d : Nat) → Π (+ m : Nat) → Π (+ s : Bs) → Π (co : {code_ok d m s ≡ true : Bool}) →
+                       {is_empty s ≡ false : Bool} :=
+  λ (+ d : Nat) → λ (+ m : Nat) → λ (+ s : Bs) → λ (co : {code_ok d m s ≡ true : Bool}) →
+    not_t (is_empty s) (and_l (not (is_empty s)) (and (is_bytes s) (and (lacks s d) (head_is_not s m))) co)
+
+def cok_r1 : evidence Π (+ d : Nat) → Π (+ m : Nat) → Π (+ s : Bs) → Π (co : {code_ok d m s ≡ true : Bool}) →
+                       {and (is_bytes s) (and (lacks s d) (head_is_not s m)) ≡ true : Bool} :=
+  λ (+ d : Nat) → λ (+ m : Nat) → λ (+ s : Bs) → λ (co : {code_ok d m s ≡ true : Bool}) →
+    and_r (not (is_empty s)) (and (is_bytes s) (and (lacks s d) (head_is_not s m))) co
+
+def cok_bytes : evidence Π (+ d : Nat) → Π (+ m : Nat) → Π (+ s : Bs) → Π (co : {code_ok d m s ≡ true : Bool}) →
+                          {is_bytes s ≡ true : Bool} :=
+  λ (+ d : Nat) → λ (+ m : Nat) → λ (+ s : Bs) → λ (co : {code_ok d m s ≡ true : Bool}) →
+    and_l (is_bytes s) (and (lacks s d) (head_is_not s m)) (cok_r1 d m s co)
+
+def cok_lacks : evidence Π (+ d : Nat) → Π (+ m : Nat) → Π (+ s : Bs) → Π (co : {code_ok d m s ≡ true : Bool}) →
+                          {lacks s d ≡ true : Bool} :=
+  λ (+ d : Nat) → λ (+ m : Nat) → λ (+ s : Bs) → λ (co : {code_ok d m s ≡ true : Bool}) →
+    and_l (lacks s d) (head_is_not s m) (and_r (is_bytes s) (and (lacks s d) (head_is_not s m)) (cok_r1 d m s co))
+
+def cok_head : evidence Π (+ d : Nat) → Π (+ m : Nat) → Π (+ s : Bs) → Π (co : {code_ok d m s ≡ true : Bool}) →
+                         {head_is_not s m ≡ true : Bool} :=
+  λ (+ d : Nat) → λ (+ m : Nat) → λ (+ s : Bs) → λ (co : {code_ok d m s ≡ true : Bool}) →
+    and_r (lacks s d) (head_is_not s m) (and_r (is_bytes s) (and (lacks s d) (head_is_not s m)) (cok_r1 d m s co))
+
+-- the code of a byte meets code_ok
+def ok_code : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+                        Π (+ b : Nat) → Π (bb : {is_byte b ≡ true : Bool}) → {code_ok d m (nth t b) ≡ true : Bool} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) →
+  λ (+ b : Nat) → λ (bb : {is_byte b ≡ true : Bool}) →
+    codes_nth d m t b (ok_codes t d m ok) (byte_lt t b (ok_len t d m ok) bb)
+
+-- R1 and R2 for a codec given by its parts
+def RC : spec Π (c : Codec) → Type :=
+  λ (c : Codec) →
+    Π (ok : {codec_ok c ≡ true : Bool}) → Π (+ b : Nat) → Π (bb : {is_byte b ≡ true : Bool}) →
+      {is_empty (code c b) ≡ false : Bool} × {is_bytes (code c b) ≡ true : Bool}
+      × {lacks (code c b) (delim c) ≡ true : Bool} × {head_is_not (code c b) (marker c) ≡ true : Bool}
+      × {len_lines (table c) ≡ 256 : Nat} × {is_byte (delim c) ≡ true : Bool}
+      × {is_byte (marker c) ≡ true : Bool} × {eqn (delim c) (marker c) ≡ false : Bool}
+
+def r1 : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → RC (codec t d m) :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) →
+  λ (+ b : Nat) → λ (bb : {is_byte b ≡ true : Bool}) →
+    (((((((cok_ne d m (nth t b) (ok_code t d m ok b bb),
+           cok_bytes d m (nth t b) (ok_code t d m ok b bb)),
+          cok_lacks d m (nth t b) (ok_code t d m ok b bb)),
+         cok_head d m (nth t b) (ok_code t d m ok b bb)),
+        eqn_sound (len_lines t) 256 (ok_len t d m ok)),
+       ok_bd t d m ok),
+      ok_bm t d m ok),
+     not_t (eqn d m) (ok_ne t d m ok))
+
+def RP : spec Π (c : Codec) → Type :=
+  λ (c : Codec) →
+    Π (ok : {codec_ok c ≡ true : Bool}) → Π (+ b : Nat) → Π (+ b2 : Nat) →
+    Π (bb : {is_byte b ≡ true : Bool}) → Π (bb2 : {is_byte b2 ≡ true : Bool}) →
+    Π (ne : {eqn b b2 ≡ false : Bool}) → {is_prefix (code c b) (code c b2) ≡ false : Bool}
+
+def r2 : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → RP (codec t d m) :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) →
+  λ (+ b : Nat) → λ (+ b2 : Nat) → λ (bb : {is_byte b ≡ true : Bool}) → λ (bb2 : {is_byte b2 ≡ true : Bool}) →
+  λ (ne : {eqn b b2 ≡ false : Bool}) →
+    pf_nth t b b2 (ok_pf t d m ok) (byte_lt t b (ok_len t d m ok) bb) (byte_lt t b2 (ok_len t d m ok) bb2) ne
+
+-- The table lookup
+-- ----------------
+
+def pick_true : evidence Π (e : Bool) → Π (-r : ONat) → Π (h : {e ≡ true : Bool}) → {lookup_pick e r ≡ nsome 0 : ONat} :=
+  λ (e : Bool) → λ (-r : ONat) →
+    match e motive (λ z → Π (h : {z ≡ true : Bool}) → {lookup_pick z r ≡ nsome 0 : ONat})
+      | true => λ (h : {true ≡ true : Bool}) → refl
+      | false => λ (h : {false ≡ true : Bool}) → matchEmpty (ft h) motive (λ _ → {lookup_pick false r ≡ nsome 0 : ONat})
+
+def pick_false : evidence Π (e : Bool) → Π (+ r : ONat) → Π (+ k : Nat) → Π (h : {e ≡ false : Bool}) →
+                           Π (ih : {r ≡ nsome k : ONat}) → {lookup_pick e r ≡ nsome (suc k) : ONat} :=
+  λ (e : Bool) → λ (+ r : ONat) → λ (+ k : Nat) →
+    match e motive (λ z → Π (h : {z ≡ false : Bool}) → Π (ih : {r ≡ nsome k : ONat}) → {lookup_pick z r ≡ nsome (suc k) : ONat})
+      | true => λ (h : {true ≡ false : Bool}) → λ (ih : {r ≡ nsome k : ONat}) →
+          matchEmpty (tf h) motive (λ _ → {lookup_pick true r ≡ nsome (suc k) : ONat})
+      | false => λ (h : {false ≡ false : Bool}) → λ (ih : {r ≡ nsome k : ONat}) →
+          rewrite ih motive (λ z → {suc_opt z ≡ nsome (suc k) : ONat}) in refl
+
+def pick_none : evidence Π (e : Bool) → Π (+ r : ONat) → Π (h : {e ≡ false : Bool}) →
+                          Π (ih : {r ≡ nnone : ONat}) → {lookup_pick e r ≡ nnone : ONat} :=
+  λ (e : Bool) → λ (+ r : ONat) →
+    match e motive (λ z → Π (h : {z ≡ false : Bool}) → Π (ih : {r ≡ nnone : ONat}) → {lookup_pick z r ≡ nnone : ONat})
+      | true => λ (h : {true ≡ false : Bool}) → λ (ih : {r ≡ nnone : ONat}) →
+          matchEmpty (tf h) motive (λ _ → {lookup_pick true r ≡ nnone : ONat})
+      | false => λ (h : {false ≡ false : Bool}) → λ (ih : {r ≡ nnone : ONat}) →
+          rewrite ih motive (λ z → {suc_opt z ≡ nnone : ONat}) in refl
+
+-- LA: the lookup of a code finds its byte
+def lookup_hit : evidence Π (+ t : Tab) → Π (+ b : Nat) → Π (h : {prefix_free t ≡ true : Bool}) →
+                           Π (lt : {leb (suc b) (len_lines t) ≡ true : Bool}) → {lookup t (nth t b) ≡ nsome b : ONat} :=
+  λ (+ t : Tab) →
+    match t motive (λ z → Π (+ b : Nat) → Π (h : {prefix_free z ≡ true : Bool}) →
+                          Π (lt : {leb (suc b) (len_lines z) ≡ true : Bool}) → {lookup z (nth z b) ≡ nsome b : ONat})
+      | tnil => λ (+ b : Nat) → λ (h : {prefix_free tnil ≡ true : Bool}) → λ (lt : {leb (suc b) (len_lines tnil) ≡ true : Bool}) →
+          matchEmpty (ft lt) motive (λ _ → {lookup tnil (nth tnil b) ≡ nsome b : ONat})
+      | tcons x r => λ (+ b : Nat) →
+          (match b motive (λ w → Π (h : {prefix_free (tcons x r) ≡ true : Bool}) →
+                Π (lt : {leb (suc w) (len_lines (tcons x r)) ≡ true : Bool}) →
+                {lookup (tcons x r) (nth (tcons x r) w) ≡ nsome w : ONat})
+            | 0 => λ (h : {prefix_free (tcons x r) ≡ true : Bool}) → λ (lt : {leb (suc 0) (len_lines (tcons x r)) ≡ true : Bool}) →
+                pick_true (eq_bytes x x) (lookup r x) (eq_bytes_refl x)
+            | suc p => λ (h : {prefix_free (tcons x r) ≡ true : Bool}) →
+                λ (lt : {leb (suc (suc p)) (len_lines (tcons x r)) ≡ true : Bool}) →
+                pick_false (eq_bytes x (nth r p)) (lookup r (nth r p)) p
+                  (eqb_false x (nth r p) (λ (e : {x ≡ nth r p : Bs}) →
+                    bool_clash (is_prefix x x) (prefix_refl x)
+                      (rewrite e motive (λ z → {is_prefix x z ≡ false : Bool}) in
+                        np1 x r p (and_l (none_prefix x r) (prefix_free r) h) lt)))
+                  (lookup_hit r p (and_r (none_prefix x r) (prefix_free r) h) lt))
+
+def la2 : evidence Π (+ t : Tab) → Π (+ b : Nat) → Π (+ s : Bs) → Π (h : {prefix_free t ≡ true : Bool}) →
+                    Π (lt : {leb (suc b) (len_lines t) ≡ true : Bool}) → Π (e : {s ≡ nth t b : Bs}) → {lookup t s ≡ nsome b : ONat} :=
+  λ (+ t : Tab) → λ (+ b : Nat) → λ (+ s : Bs) → λ (h : {prefix_free t ≡ true : Bool}) →
+  λ (lt : {leb (suc b) (len_lines t) ≡ true : Bool}) → λ (e : {s ≡ nth t b : Bs}) →
+    rewrite e motive (λ z → {lookup t z ≡ nsome b : ONat}) in lookup_hit t b h lt
+
+-- no entry of ys equals a prefix p of x, when none of them is a prefix of x
+def lookup_miss0 : evidence Π (+ x : Bs) → Π (+ ys : Tab) → Π (+ p : Bs) → Π (h : {none_prefix x ys ≡ true : Bool}) →
+                             Π (pp : {is_prefix p x ≡ true : Bool}) → {lookup ys p ≡ nnone : ONat} :=
+  λ (+ x : Bs) → λ (+ ys : Tab) → λ (+ p : Bs) →
+    match ys motive (λ z → Π (h : {none_prefix x z ≡ true : Bool}) → Π (pp : {is_prefix p x ≡ true : Bool}) → {lookup z p ≡ nnone : ONat})
+      | tnil => λ (h : {none_prefix x tnil ≡ true : Bool}) → λ (pp : {is_prefix p x ≡ true : Bool}) → refl
+      | tcons y r => λ (h : {none_prefix x (tcons y r) ≡ true : Bool}) → λ (pp : {is_prefix p x ≡ true : Bool}) →
+          pick_none (eq_bytes y p) (lookup r p)
+            (eqb_false y p (λ (e : {y ≡ p : Bs}) →
+              bool_clash (is_prefix p x) pp
+                (rewrite sym Bs y p e motive (λ z → {is_prefix z x ≡ false : Bool}) in
+                  not_t (is_prefix y x) (and_l (not (is_prefix y x)) (none_prefix x r)
+                    (and_r (not (is_prefix x y)) (and (not (is_prefix y x)) (none_prefix x r)) h)))))
+            (lookup_miss0 x r p (and_r (not (is_prefix y x)) (none_prefix x r)
+              (and_r (not (is_prefix x y)) (and (not (is_prefix y x)) (none_prefix x r)) h)) pp)
+
+def cat_snoc : evidence Π (+ p : Bs) → Π (+ x : Nat) → Π (+ y : Nat) → Π (+ q : Bs) → Π (-s : Bs) →
+                         Π (e : {cat p (bcons x (bcons y q)) ≡ s : Bs}) → {cat (cat p (bcons x bnil)) (bcons y q) ≡ s : Bs} :=
+  λ (+ p : Bs) → λ (+ x : Nat) → λ (+ y : Nat) → λ (+ q : Bs) → λ (-s : Bs) → λ (e : {cat p (bcons x (bcons y q)) ≡ s : Bs}) →
+    trans Bs (cat (cat p (bcons x bnil)) (bcons y q)) (cat p (bcons x (bcons y q))) s (cat_assoc p (bcons x bnil) (bcons y q)) e
+
+-- LB: no code equals a proper prefix p of the code at b
+def lookup_miss : evidence Π (+ t : Tab) → Π (+ b : Nat) → Π (+ p : Bs) → Π (+ y : Nat) → Π (+ q : Bs) →
+                            Π (h : {prefix_free t ≡ true : Bool}) → Π (lt : {leb (suc b) (len_lines t) ≡ true : Bool}) →
+                            Π (e : {cat p (bcons y q) ≡ nth t b : Bs}) → {lookup t p ≡ nnone : ONat} :=
+  λ (+ t : Tab) → λ (+ b : Nat) → λ (+ p : Bs) → λ (+ y : Nat) → λ (+ q : Bs) →
+    match t motive (λ z → Π (h : {prefix_free z ≡ true : Bool}) → Π (lt : {leb (suc b) (len_lines z) ≡ true : Bool}) →
+                          Π (e : {cat p (bcons y q) ≡ nth z b : Bs}) → {lookup z p ≡ nnone : ONat})
+      | tnil => λ (h : {prefix_free tnil ≡ true : Bool}) → λ (lt : {leb (suc b) (len_lines tnil) ≡ true : Bool}) →
+          λ (e : {cat p (bcons y q) ≡ nth tnil b : Bs}) →
+          matchEmpty (ft lt) motive (λ _ → {lookup tnil p ≡ nnone : ONat})
+      | tcons x r =>
+          (match b motive (λ w → Π (h : {prefix_free (tcons x r) ≡ true : Bool}) →
+                Π (lt : {leb (suc w) (len_lines (tcons x r)) ≡ true : Bool}) →
+                Π (e : {cat p (bcons y q) ≡ nth (tcons x r) w : Bs}) → {lookup (tcons x r) p ≡ nnone : ONat})
+            | 0 => λ (h : {prefix_free (tcons x r) ≡ true : Bool}) → λ (lt : {leb (suc 0) (len_lines (tcons x r)) ≡ true : Bool}) →
+                λ (e : {cat p (bcons y q) ≡ nth (tcons x r) 0 : Bs}) →
+                pick_none (eq_bytes x p) (lookup r p)
+                  (eqb_false x p (λ (ex : {x ≡ p : Bs}) → cat_ne p y q (trans Bs (cat p (bcons y q)) x p e ex)))
+                  (lookup_miss0 x r p (and_l (none_prefix x r) (prefix_free r) h) (prefix_of p (bcons y q) x e))
+            | suc k => λ (h : {prefix_free (tcons x r) ≡ true : Bool}) →
+                λ (lt : {leb (suc (suc k)) (len_lines (tcons x r)) ≡ true : Bool}) →
+                λ (e : {cat p (bcons y q) ≡ nth (tcons x r) (suc k) : Bs}) →
+                pick_none (eq_bytes x p) (lookup r p)
+                  (eqb_false x p (λ (ex : {x ≡ p : Bs}) →
+                    bool_clash (is_prefix x (nth r k))
+                      (rewrite ex motive (λ z → {is_prefix z (nth r k) ≡ true : Bool}) in prefix_of p (bcons y q) (nth r k) e)
+                      (np1 x r k (and_l (none_prefix x r) (prefix_free r) h) lt)))
+                  (lookup_miss r k p y q (and_r (none_prefix x r) (prefix_free r) h) lt e))
+
+-- The scanner
+-- -----------
+
+def scan_cat : evidence Π (+ a : Bs) → Π (-b : Bs) → Π (+ t : Tab) → Π (+ m : Nat) → Π (+ st : St) →
+                         {scan (cat a b) t m st ≡ scan b t m (scan a t m st) : St} :=
+  λ (+ a : Bs) → λ (-b : Bs) → λ (+ t : Tab) → λ (+ m : Nat) →
+    match a motive (λ z → Π (+ st : St) → {scan (cat z b) t m st ≡ scan b t m (scan z t m st) : St})
+      | bnil => λ (+ st : St) → refl
+      | bcons x r => λ (+ st : St) → scan_cat r b t m (step t m st x)
+
+-- inside a code, a marker is no marker (C4)
+def km : evidence Π (+ p : Bs) → Π (+ x : Nat) → Π (+ q : Bs) → Π (+ m : Nat) → Π (-s : Bs) →
+                   Π (e : {cat p (bcons x q) ≡ s : Bs}) → Π (hd : {head_is_not s m ≡ true : Bool}) →
+                   {and (is_empty p) (eqn x m) ≡ false : Bool} :=
+  λ (+ p : Bs) → λ (+ x : Nat) → λ (+ q : Bs) → λ (+ m : Nat) → λ (-s : Bs) →
+    match p motive (λ z → Π (e : {cat z (bcons x q) ≡ s : Bs}) → Π (hd : {head_is_not s m ≡ true : Bool}) →
+                          {and (is_empty z) (eqn x m) ≡ false : Bool})
+      | bnil => λ (e : {cat bnil (bcons x q) ≡ s : Bs}) → λ (hd : {head_is_not s m ≡ true : Bool}) →
+          not_t (eqn x m) (rewrite e motive (λ z → {head_is_not z m ≡ true : Bool}) in hd)
+      | bcons y r => λ (e : {cat (bcons y r) (bcons x q) ≡ s : Bs}) → λ (hd : {head_is_not s m ≡ true : Bool}) → refl
+
+def tok_next : evidence Π (+ t : Tab) → Π (+ m : Nat) → Π (+ b : Nat) → Π (+ cur : Bs) → Π (+ p : Bs) → Π (+ x : Nat) →
+    Π (+ r : Bs) → Π (h : {prefix_free t ≡ true : Bool}) → Π (lt : {leb (suc b) (len_lines t) ≡ true : Bool}) →
+    Π (e : {cat p (bcons x r) ≡ nth t b : Bs}) →
+    Π (ih : Π (e2 : {cat (cat p (bcons x bnil)) r ≡ nth t b : Bs}) → Π (n2 : {is_empty r ≡ false : Bool}) →
+              {scan r t m (sgo cur (cat p (bcons x bnil))) ≡ sgo (cat cur (bcons b bnil)) bnil : St}) →
+    {scan r t m (step_code (lookup t (cat p (bcons x bnil))) cur (cat p (bcons x bnil))) ≡ sgo (cat cur (bcons b bnil)) bnil : St} :=
+  λ (+ t : Tab) → λ (+ m : Nat) → λ (+ b : Nat) → λ (+ cur : Bs) → λ (+ p : Bs) → λ (+ x : Nat) → λ (+ r : Bs) →
+  λ (h : {prefix_free t ≡ true : Bool}) → λ (lt : {leb (suc b) (len_lines t) ≡ true : Bool}) →
+    match r motive (λ z → Π (e : {cat p (bcons x z) ≡ nth t b : Bs}) →
+        Π (ih : Π (e2 : {cat (cat p (bcons x bnil)) z ≡ nth t b : Bs}) → Π (n2 : {is_empty z ≡ false : Bool}) →
+                  {scan z t m (sgo cur (cat p (bcons x bnil))) ≡ sgo (cat cur (bcons b bnil)) bnil : St}) →
+        {scan z t m (step_code (lookup t (cat p (bcons x bnil))) cur (cat p (bcons x bnil))) ≡ sgo (cat cur (bcons b bnil)) bnil : St})
+      | bnil => λ (e : {cat p (bcons x bnil) ≡ nth t b : Bs}) →
+          λ (ih : Π (e2 : {cat (cat p (bcons x bnil)) bnil ≡ nth t b : Bs}) → Π (n2 : {is_empty bnil ≡ false : Bool}) →
+                    {scan bnil t m (sgo cur (cat p (bcons x bnil))) ≡ sgo (cat cur (bcons b bnil)) bnil : St}) →
+          rewrite la2 t b (cat p (bcons x bnil)) h lt e
+            motive (λ o → {scan bnil t m (step_code o cur (cat p (bcons x bnil))) ≡ sgo (cat cur (bcons b bnil)) bnil : St}) in
+          refl
+      | bcons y r2 => λ (e : {cat p (bcons x (bcons y r2)) ≡ nth t b : Bs}) →
+          λ (ih : Π (e2 : {cat (cat p (bcons x bnil)) (bcons y r2) ≡ nth t b : Bs}) → Π (n2 : {is_empty (bcons y r2) ≡ false : Bool}) →
+                    {scan (bcons y r2) t m (sgo cur (cat p (bcons x bnil))) ≡ sgo (cat cur (bcons b bnil)) bnil : St}) →
+          rewrite lookup_miss t b (cat p (bcons x bnil)) y r2 h lt (cat_snoc p x y r2 (nth t b) e)
+            motive (λ o → {scan (bcons y r2) t m (step_code o cur (cat p (bcons x bnil))) ≡ sgo (cat cur (bcons b bnil)) bnil : St}) in
+          ih (cat_snoc p x y r2 (nth t b) e) refl
+
+-- one code: scanning the rest q of the code of b, after its first part p
+def tok_go : evidence Π (+ t : Tab) → Π (+ m : Nat) → Π (+ b : Nat) → Π (+ q : Bs) → Π (+ cur : Bs) → Π (+ p : Bs) →
+    Π (e : {cat p q ≡ nth t b : Bs}) → Π (ne : {is_empty q ≡ false : Bool}) →
+    Π (hd : {head_is_not (nth t b) m ≡ true : Bool}) → Π (h : {prefix_free t ≡ true : Bool}) →
+    Π (lt : {leb (suc b) (len_lines t) ≡ true : Bool}) →
+    {scan q t m (sgo cur p) ≡ sgo (cat cur (bcons b bnil)) bnil : St} :=
+  λ (+ t : Tab) → λ (+ m : Nat) → λ (+ b : Nat) → λ (+ q : Bs) →
+    match q motive (λ z → Π (+ cur : Bs) → Π (+ p : Bs) → Π (e : {cat p z ≡ nth t b : Bs}) → Π (ne : {is_empty z ≡ false : Bool}) →
+        Π (hd : {head_is_not (nth t b) m ≡ true : Bool}) → Π (h : {prefix_free t ≡ true : Bool}) →
+        Π (lt : {leb (suc b) (len_lines t) ≡ true : Bool}) →
+        {scan z t m (sgo cur p) ≡ sgo (cat cur (bcons b bnil)) bnil : St})
+      | bnil => λ (+ cur : Bs) → λ (+ p : Bs) → λ (e : {cat p bnil ≡ nth t b : Bs}) → λ (ne : {is_empty bnil ≡ false : Bool}) →
+          λ (hd : {head_is_not (nth t b) m ≡ true : Bool}) → λ (h : {prefix_free t ≡ true : Bool}) →
+          λ (lt : {leb (suc b) (len_lines t) ≡ true : Bool}) →
+          matchEmpty (tf ne) motive (λ _ → {scan bnil t m (sgo cur p) ≡ sgo (cat cur (bcons b bnil)) bnil : St})
+      | bcons x r => λ (+ cur : Bs) → λ (+ p : Bs) → λ (e : {cat p (bcons x r) ≡ nth t b : Bs}) →
+          λ (ne : {is_empty (bcons x r) ≡ false : Bool}) →
+          λ (hd : {head_is_not (nth t b) m ≡ true : Bool}) → λ (h : {prefix_free t ≡ true : Bool}) →
+          λ (lt : {leb (suc b) (len_lines t) ≡ true : Bool}) →
+          rewrite km p x r m (nth t b) e hd
+            motive (λ k → {scan r t m (step_go k t cur p x) ≡ sgo (cat cur (bcons b bnil)) bnil : St}) in
+          tok_next t m b cur p x r h lt e
+            (λ (e2 : {cat (cat p (bcons x bnil)) r ≡ nth t b : Bs}) → λ (n2 : {is_empty r ≡ false : Bool}) →
+              tok_go t m b r cur (cat p (bcons x bnil)) e2 n2 hd h lt)
+
+def tok : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+                    Π (+ b : Nat) → Π (bb : {is_byte b ≡ true : Bool}) → Π (+ cur : Bs) →
+                    {scan (nth t b) t m (sgo cur bnil) ≡ sgo (cat cur (bcons b bnil)) bnil : St} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) →
+  λ (+ b : Nat) → λ (bb : {is_byte b ≡ true : Bool}) → λ (+ cur : Bs) →
+    tok_go t m b (nth t b) cur bnil refl (cok_ne d m (nth t b) (ok_code t d m ok b bb))
+      (cok_head d m (nth t b) (ok_code t d m ok b bb)) (ok_pf t d m ok) (byte_lt t b (ok_len t d m ok) bb)
+
+-- a whole encoding
+def enc_scan : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+                         Π (+ v : Bs) → Π (vb : {is_bytes v ≡ true : Bool}) → Π (+ cur : Bs) →
+                         {scan (encode (codec t d m) v) t m (sgo cur bnil) ≡ sgo (cat cur v) bnil : St} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) → λ (+ v : Bs) →
+    match v motive (λ z → Π (vb : {is_bytes z ≡ true : Bool}) → Π (+ cur : Bs) →
+                          {scan (encode (codec t d m) z) t m (sgo cur bnil) ≡ sgo (cat cur z) bnil : St})
+      | bnil => λ (vb : {is_bytes bnil ≡ true : Bool}) → λ (+ cur : Bs) →
+          rewrite cat_nil cur motive (λ z → {sgo cur bnil ≡ sgo z bnil : St}) in refl
+      | bcons h r => λ (vb : {is_bytes (bcons h r) ≡ true : Bool}) → λ (+ cur : Bs) →
+          rewrite scan_cat (nth t h) (encode (codec t d m) r) t m (sgo cur bnil)
+            motive (λ z → {z ≡ sgo (cat cur (bcons h r)) bnil : St}) in
+          rewrite tok t d m ok h (and_l (is_byte h) (is_bytes r) vb) cur
+            motive (λ z → {scan (encode (codec t d m) r) t m z ≡ sgo (cat cur (bcons h r)) bnil : St}) in
+          rewrite enc_scan t d m ok r (and_r (is_byte h) (is_bytes r) vb) (cat cur (bcons h bnil))
+            motive (λ z → {z ≡ sgo (cat cur (bcons h r)) bnil : St}) in
+          rewrite cat_assoc cur (bcons h bnil) r motive (λ z → {sgo z bnil ≡ sgo (cat cur (bcons h r)) bnil : St}) in
+          refl
+
+-- Decoded lines
+-- -------------
+
+def raw_go : run Π (+ h : Bool) → Π (+ c : Codec) → Π (+ v : Bs) → Bs :=
+  λ (+ h : Bool) → λ (+ c : Codec) → λ (+ v : Bs) →
+    match h motive (λ _ → Bs) | true => cat (encode c v) (bcons (marker c) bnil) | false => encode c v
+
+-- the line that a decoded line came from
+def raw : run Π (+ c : Codec) → Π (+ x : Ln) → Bs :=
+  λ (+ c : Codec) → λ (+ x : Ln) → match x motive (λ _ → Bs) | ln v h => raw_go h c v
+
+def raws : run Π (+ c : Codec) → Π (+ lns : Lns) → Tab :=
+  λ (+ c : Codec) → λ (+ lns : Lns) →
+    match lns motive (λ _ → Tab) | lnil => tnil | lcons x r => tcons (raw c x) (raws c r)
+
+def ln_bytes : run Π (+ x : Ln) → Bool :=
+  λ (+ x : Ln) → match x motive (λ _ → Bool) | ln v h => is_bytes v
+
+def lns_bytes : run Π (+ lns : Lns) → Bool :=
+  λ (+ lns : Lns) →
+    match lns motive (λ _ → Bool) | lnil => true | lcons x r => and (ln_bytes x) (lns_bytes r)
+
+def dl_plain : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+                         Π (+ v : Bs) → Π (vb : {is_bytes v ≡ true : Bool}) →
+                         {decode_line (codec t d m) (encode (codec t d m) v) ≡ lsome (ln v false) : OLn} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) →
+  λ (+ v : Bs) → λ (vb : {is_bytes v ≡ true : Bool}) →
+    rewrite enc_scan t d m ok v vb bnil motive (λ z → {fin z ≡ lsome (ln v false) : OLn}) in refl
+
+def dl_header : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+                          Π (+ v : Bs) → Π (vb : {is_bytes v ≡ true : Bool}) →
+                          {decode_line (codec t d m) (cat (encode (codec t d m) v) (bcons m bnil)) ≡ lsome (ln v true) : OLn} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) →
+  λ (+ v : Bs) → λ (vb : {is_bytes v ≡ true : Bool}) →
+    rewrite scan_cat (encode (codec t d m) v) (bcons m bnil) t m (sgo bnil bnil)
+      motive (λ z → {fin z ≡ lsome (ln v true) : OLn}) in
+    rewrite enc_scan t d m ok v vb bnil motive (λ z → {fin (scan (bcons m bnil) t m z) ≡ lsome (ln v true) : OLn}) in
+    rewrite eqn_refl m motive (λ k → {fin (step_go k t (cat bnil v) bnil m) ≡ lsome (ln v true) : OLn}) in
+    refl
+
+def dl_raw : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+                       Π (+ x : Ln) → Π (xb : {ln_bytes x ≡ true : Bool}) →
+                       {decode_line (codec t d m) (raw (codec t d m) x) ≡ lsome x : OLn} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) → λ (+ x : Ln) →
+    match x motive (λ z → Π (xb : {ln_bytes z ≡ true : Bool}) → {decode_line (codec t d m) (raw (codec t d m) z) ≡ lsome z : OLn})
+      | ln v h => λ (xb : {ln_bytes (ln v h) ≡ true : Bool}) →
+          (match h motive (λ k → {decode_line (codec t d m) (raw_go k (codec t d m) v) ≡ lsome (ln v k) : OLn})
+            | true => dl_header t d m ok v xb
+            | false => dl_plain t d m ok v xb)
+
+def dls : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+                    Π (+ lns : Lns) → Π (lb : {lns_bytes lns ≡ true : Bool}) →
+                    {decode_lines (codec t d m) (raws (codec t d m) lns) ≡ lssome lns : OLns} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) → λ (+ lns : Lns) →
+    match lns motive (λ z → Π (lb : {lns_bytes z ≡ true : Bool}) →
+                            {decode_lines (codec t d m) (raws (codec t d m) z) ≡ lssome z : OLns})
+      | lnil => λ (lb : {lns_bytes lnil ≡ true : Bool}) → refl
+      | lcons x r => λ (lb : {lns_bytes (lcons x r) ≡ true : Bool}) →
+          rewrite dl_raw t d m ok x (and_l (ln_bytes x) (lns_bytes r) lb)
+            motive (λ z → {cons_ln z (decode_lines (codec t d m) (raws (codec t d m) r)) ≡ lssome (lcons x r) : OLns}) in
+          rewrite dls t d m ok r (and_r (ln_bytes x) (lns_bytes r) lb)
+            motive (λ z → {cons_ln (lsome x) z ≡ lssome (lcons x r) : OLns}) in
+          refl
+
+-- Lines: split, and no line holds the delimiter
+-- ---------------------------------------------
+
+def lacks_all : run Π (+ ls : Tab) → Π (+ d : Nat) → Bool :=
+  λ (+ ls : Tab) → λ (+ d : Nat) →
+    match ls motive (λ _ → Bool) | tnil => true | tcons l r => and (lacks l d) (lacks_all r d)
+
+def sp1 : evidence Π (+ l : Bs) → Π (+ rest : Bs) → Π (+ d : Nat) → Π (+ cur : Bs) → Π (la : {lacks l d ≡ true : Bool}) →
+                    {split_lines (cat l (bcons d rest)) d cur ≡ cons_line (cat cur l) (split_lines rest d bnil) : OTab} :=
+  λ (+ l : Bs) → λ (+ rest : Bs) → λ (+ d : Nat) →
+    match l motive (λ z → Π (+ cur : Bs) → Π (la : {lacks z d ≡ true : Bool}) →
+                          {split_lines (cat z (bcons d rest)) d cur ≡ cons_line (cat cur z) (split_lines rest d bnil) : OTab})
+      | bnil => λ (+ cur : Bs) → λ (la : {lacks bnil d ≡ true : Bool}) →
+          rewrite eqn_refl d motive (λ k → {split_post k cur (split_lines rest d (split_acc k cur d))
+                                             ≡ cons_line (cat cur bnil) (split_lines rest d bnil) : OTab}) in
+          rewrite cat_nil cur motive (λ z → {cons_line cur (split_lines rest d bnil) ≡ cons_line z (split_lines rest d bnil) : OTab}) in
+          refl
+      | bcons x r => λ (+ cur : Bs) → λ (la : {lacks (bcons x r) d ≡ true : Bool}) →
+          rewrite not_t (eqn x d) (and_l (not (eqn x d)) (lacks r d) la)
+            motive (λ k → {split_post k cur (split_lines (cat r (bcons d rest)) d (split_acc k cur x))
+                            ≡ cons_line (cat cur (bcons x r)) (split_lines rest d bnil) : OTab}) in
+          rewrite sp1 r rest d (cat cur (bcons x bnil)) (and_r (not (eqn x d)) (lacks r d) la)
+            motive (λ z → {z ≡ cons_line (cat cur (bcons x r)) (split_lines rest d bnil) : OTab}) in
+          rewrite cat_assoc cur (bcons x bnil) r
+            motive (λ z → {cons_line z (split_lines rest d bnil) ≡ cons_line (cat cur (bcons x r)) (split_lines rest d bnil) : OTab}) in
+          refl
+
+def sp2 : evidence Π (+ ls : Tab) → Π (+ d : Nat) → Π (la : {lacks_all ls d ≡ true : Bool}) →
+                    {split_lines (unparse_lines d ls) d bnil ≡ tsome ls : OTab} :=
+  λ (+ ls : Tab) → λ (+ d : Nat) →
+    match ls motive (λ z → Π (la : {lacks_all z d ≡ true : Bool}) → {split_lines (unparse_lines d z) d bnil ≡ tsome z : OTab})
+      | tnil => λ (la : {lacks_all tnil d ≡ true : Bool}) → refl
+      | tcons l r => λ (la : {lacks_all (tcons l r) d ≡ true : Bool}) →
+          rewrite sp1 l (unparse_lines d r) d bnil (and_l (lacks l d) (lacks_all r d) la)
+            motive (λ z → {z ≡ tsome (tcons l r) : OTab}) in
+          rewrite sp2 r d (and_r (lacks l d) (lacks_all r d) la)
+            motive (λ z → {cons_line (cat bnil l) z ≡ tsome (tcons l r) : OTab}) in
+          refl
+
+def lacks_cat : evidence Π (+ a : Bs) → Π (+ b : Bs) → Π (+ x : Nat) → Π (la : {lacks a x ≡ true : Bool}) →
+                          Π (lb : {lacks b x ≡ true : Bool}) → {lacks (cat a b) x ≡ true : Bool} :=
+  λ (+ a : Bs) → λ (+ b : Bs) → λ (+ x : Nat) →
+    match a motive (λ z → Π (la : {lacks z x ≡ true : Bool}) → Π (lb : {lacks b x ≡ true : Bool}) → {lacks (cat z b) x ≡ true : Bool})
+      | bnil => λ (la : {lacks bnil x ≡ true : Bool}) → λ (lb : {lacks b x ≡ true : Bool}) → lb
+      | bcons h r => λ (la : {lacks (bcons h r) x ≡ true : Bool}) → λ (lb : {lacks b x ≡ true : Bool}) →
+          and_i (not (eqn h x)) (lacks (cat r b) x) (and_l (not (eqn h x)) (lacks r x) la)
+            (lacks_cat r b x (and_r (not (eqn h x)) (lacks r x) la) lb)
+
+def lacks_enc : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+                          Π (+ v : Bs) → Π (vb : {is_bytes v ≡ true : Bool}) → {lacks (encode (codec t d m) v) d ≡ true : Bool} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) → λ (+ v : Bs) →
+    match v motive (λ z → Π (vb : {is_bytes z ≡ true : Bool}) → {lacks (encode (codec t d m) z) d ≡ true : Bool})
+      | bnil => λ (vb : {is_bytes bnil ≡ true : Bool}) → refl
+      | bcons h r => λ (vb : {is_bytes (bcons h r) ≡ true : Bool}) →
+          lacks_cat (nth t h) (encode (codec t d m) r) d
+            (cok_lacks d m (nth t h) (ok_code t d m ok h (and_l (is_byte h) (is_bytes r) vb)))
+            (lacks_enc t d m ok r (and_r (is_byte h) (is_bytes r) vb))
+
+def md_ne : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+                      {eqn m d ≡ false : Bool} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) →
+    trans Bool (eqn m d) (eqn d m) false (eqn_sym m d) (not_t (eqn d m) (ok_ne t d m ok))
+
+def lacks_raw : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+                          Π (+ x : Ln) → Π (xb : {ln_bytes x ≡ true : Bool}) → {lacks (raw (codec t d m) x) d ≡ true : Bool} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) → λ (+ x : Ln) →
+    match x motive (λ z → Π (xb : {ln_bytes z ≡ true : Bool}) → {lacks (raw (codec t d m) z) d ≡ true : Bool})
+      | ln v h => λ (xb : {ln_bytes (ln v h) ≡ true : Bool}) →
+          (match h motive (λ k → {lacks (raw_go k (codec t d m) v) d ≡ true : Bool})
+            | true => lacks_cat (encode (codec t d m) v) (bcons m bnil) d (lacks_enc t d m ok v xb)
+                (and_i (not (eqn m d)) (lacks bnil d) (not_f (eqn m d) (md_ne t d m ok)) refl)
+            | false => lacks_enc t d m ok v xb)
+
+def lacks_raws : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+                           Π (+ lns : Lns) → Π (lb : {lns_bytes lns ≡ true : Bool}) →
+                           {lacks_all (raws (codec t d m) lns) d ≡ true : Bool} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) → λ (+ lns : Lns) →
+    match lns motive (λ z → Π (lb : {lns_bytes z ≡ true : Bool}) → {lacks_all (raws (codec t d m) z) d ≡ true : Bool})
+      | lnil => λ (lb : {lns_bytes lnil ≡ true : Bool}) → refl
+      | lcons x r => λ (lb : {lns_bytes (lcons x r) ≡ true : Bool}) →
+          and_i (lacks (raw (codec t d m) x) d) (lacks_all (raws (codec t d m) r) d)
+            (lacks_raw t d m ok x (and_l (ln_bytes x) (lns_bytes r) lb))
+            (lacks_raws t d m ok r (and_r (ln_bytes x) (lns_bytes r) lb))
+
+-- Records (T1, T2)
+-- ----------------
+
+def name_lns : run Π (+ rs : Tab) → Lns :=
+  λ (+ rs : Tab) → match rs motive (λ _ → Lns) | tnil => lnil | tcons v r => lcons (ln v false) (name_lns r)
+
+def ra_names : evidence Π (+ c : Codec) → Π (+ rs : Tab) → {encode_all c rs ≡ raws c (name_lns rs) : Tab} :=
+  λ (+ c : Codec) → λ (+ rs : Tab) →
+    match rs motive (λ z → {encode_all c z ≡ raws c (name_lns z) : Tab})
+      | tnil => refl
+      | tcons v r => rewrite ra_names c r motive (λ z → {tcons (encode c v) z ≡ raws c (name_lns (tcons v r)) : Tab}) in refl
+
+def nb : evidence Π (+ rs : Tab) → Π (rb : {all_bytes rs ≡ true : Bool}) → {lns_bytes (name_lns rs) ≡ true : Bool} :=
+  λ (+ rs : Tab) →
+    match rs motive (λ z → Π (rb : {all_bytes z ≡ true : Bool}) → {lns_bytes (name_lns z) ≡ true : Bool})
+      | tnil => λ (rb : {all_bytes tnil ≡ true : Bool}) → refl
+      | tcons v r => λ (rb : {all_bytes (tcons v r) ≡ true : Bool}) →
+          and_i (is_bytes v) (lns_bytes (name_lns r)) (and_l (is_bytes v) (all_bytes r) rb)
+            (nb r (and_r (is_bytes v) (all_bytes r) rb))
+
+def plain_names : evidence Π (+ rs : Tab) → {plain (name_lns rs) ≡ tsome rs : OTab} :=
+  λ (+ rs : Tab) →
+    match rs motive (λ z → {plain (name_lns z) ≡ tsome z : OTab})
+      | tnil => refl
+      | tcons v r => rewrite plain_names r motive (λ z → {cons_line v z ≡ tsome (tcons v r) : OTab}) in refl
+
+def rt_rec : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+                       Π (+ rs : Tab) → Π (rb : {all_bytes rs ≡ true : Bool}) →
+                       {decode_records (codec t d m) (unparse_records (codec t d m) rs) ≡ tsome rs : OTab} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) →
+  λ (+ rs : Tab) → λ (rb : {all_bytes rs ≡ true : Bool}) →
+    rewrite ra_names (codec t d m) rs
+      motive (λ z → {rec_check (codec t d m) (unparse_records (codec t d m) rs)
+                       (rec_lines (codec t d m) (split_lines (unparse_lines d z) d bnil)) ≡ tsome rs : OTab}) in
+    rewrite sp2 (raws (codec t d m) (name_lns rs)) d (lacks_raws t d m ok (name_lns rs) (nb rs rb))
+      motive (λ z → {rec_check (codec t d m) (unparse_records (codec t d m) rs) (rec_lines (codec t d m) z) ≡ tsome rs : OTab}) in
+    rewrite dls t d m ok (name_lns rs) (nb rs rb)
+      motive (λ z → {rec_check (codec t d m) (unparse_records (codec t d m) rs) (rec_lns z) ≡ tsome rs : OTab}) in
+    rewrite plain_names rs
+      motive (λ z → {rec_check (codec t d m) (unparse_records (codec t d m) rs) z ≡ tsome rs : OTab}) in
+    rewrite and_i (all_bytes rs) (eq_bytes (unparse_records (codec t d m) rs) (unparse_records (codec t d m) rs)) rb
+              (eq_bytes_refl (unparse_records (codec t d m) rs))
+      motive (λ k → {rec_guard k rs ≡ tsome rs : OTab}) in
+    refl
+
+def tsome_ne : evidence Π (-rs : Tab) → Π (e : {tnone ≡ tsome rs : OTab}) → Empty :=
+  λ (-rs : Tab) → λ (e : {tnone ≡ tsome rs : OTab}) →
+    rewrite e motive (λ z → (match z motive (λ _ → Type) | tnone => Empty | tsome v => Unit)) in tt
+
+def otab_get : run Π (o : OTab) → Tab :=
+  λ (o : OTab) → match o motive (λ _ → Tab) | tnone => tnil | tsome v => v
+
+def tsome_inj : evidence Π (-a : Tab) → Π (-b : Tab) → Π (e : {tsome a ≡ tsome b : OTab}) → {a ≡ b : Tab} :=
+  λ (-a : Tab) → λ (-b : Tab) → λ (e : {tsome a ≡ tsome b : OTab}) → cong OTab Tab otab_get (tsome a) (tsome b) e
+
+def check_rec : evidence Π (+ c : Codec) → Π (+ s : Bs) → Π (+ r : OTab) → Π (+ rs : Tab) →
+                          Π (e : {rec_check c s r ≡ tsome rs : OTab}) →
+                          {all_bytes rs ≡ true : Bool} × {unparse_records c rs ≡ s : Bs} :=
+  λ (+ c : Codec) → λ (+ s : Bs) → λ (+ r : OTab) → λ (+ rs : Tab) →
+    match r motive (λ z → Π (e : {rec_check c s z ≡ tsome rs : OTab}) → {all_bytes rs ≡ true : Bool} × {unparse_records c rs ≡ s : Bs})
+      | tnone => λ (e : {rec_check c s tnone ≡ tsome rs : OTab}) →
+          matchEmpty (tsome_ne rs e) motive (λ _ → {all_bytes rs ≡ true : Bool} × {unparse_records c rs ≡ s : Bs})
+      | tsome rs0 => λ (e : {rec_check c s (tsome rs0) ≡ tsome rs : OTab}) →
+          (match and (all_bytes rs0) (eq_bytes (unparse_records c rs0) s)
+             motive (λ k → Π (ek : {and (all_bytes rs0) (eq_bytes (unparse_records c rs0) s) ≡ k : Bool}) →
+                           Π (e2 : {rec_guard k rs0 ≡ tsome rs : OTab}) →
+                           {all_bytes rs ≡ true : Bool} × {unparse_records c rs ≡ s : Bs})
+            | true => λ (ek : {and (all_bytes rs0) (eq_bytes (unparse_records c rs0) s) ≡ true : Bool}) →
+                λ (e2 : {rec_guard true rs0 ≡ tsome rs : OTab}) →
+                rewrite sym Tab rs0 rs (tsome_inj rs0 rs e2)
+                  motive (λ z → {all_bytes z ≡ true : Bool} × {unparse_records c z ≡ s : Bs}) in
+                (and_l (all_bytes rs0) (eq_bytes (unparse_records c rs0) s) ek,
+                 eq_bytes_sound (unparse_records c rs0) s (and_r (all_bytes rs0) (eq_bytes (unparse_records c rs0) s) ek))
+            | false => λ (ek : {and (all_bytes rs0) (eq_bytes (unparse_records c rs0) s) ≡ false : Bool}) →
+                λ (e2 : {rec_guard false rs0 ≡ tsome rs : OTab}) →
+                matchEmpty (tsome_ne rs e2) motive (λ _ → {all_bytes rs ≡ true : Bool} × {unparse_records c rs ≡ s : Bs}))
+          refl e
+
+-- T1
+def count_zero : evidence Π (+ s : Bs) → Π (+ x : Nat) → Π (la : {lacks s x ≡ true : Bool}) → {count_byte s x ≡ 0 : Nat} :=
+  λ (+ s : Bs) → λ (+ x : Nat) →
+    match s motive (λ z → Π (la : {lacks z x ≡ true : Bool}) → {count_byte z x ≡ 0 : Nat})
+      | bnil => λ (la : {lacks bnil x ≡ true : Bool}) → refl
+      | bcons h r => λ (la : {lacks (bcons h r) x ≡ true : Bool}) →
+          rewrite not_t (eqn h x) (and_l (not (eqn h x)) (lacks r x) la)
+            motive (λ k → {bump k (count_byte r x) ≡ 0 : Nat}) in
+          count_zero r x (and_r (not (eqn h x)) (lacks r x) la)
+
+def rc : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+                   Π (+ rs : Tab) → Π (rb : {all_bytes rs ≡ true : Bool}) →
+                   {count_byte (unparse_lines d (encode_all (codec t d m) rs)) d ≡ len_lines rs : Nat} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) → λ (+ rs : Tab) →
+    match rs motive (λ z → Π (rb : {all_bytes z ≡ true : Bool}) →
+                           {count_byte (unparse_lines d (encode_all (codec t d m) z)) d ≡ len_lines z : Nat})
+      | tnil => λ (rb : {all_bytes tnil ≡ true : Bool}) → refl
+      | tcons v r => λ (rb : {all_bytes (tcons v r) ≡ true : Bool}) →
+          rewrite count-concat (encode (codec t d m) v) (bcons d (unparse_lines d (encode_all (codec t d m) r))) d
+            motive (λ z → {z ≡ suc (len_lines r) : Nat}) in
+          rewrite count_zero (encode (codec t d m) v) d (lacks_enc t d m ok v (and_l (is_bytes v) (all_bytes r) rb))
+            motive (λ z → {plus z (count_byte (bcons d (unparse_lines d (encode_all (codec t d m) r))) d) ≡ suc (len_lines r) : Nat}) in
+          rewrite eqn_refl d
+            motive (λ k → {bump k (count_byte (unparse_lines d (encode_all (codec t d m) r)) d) ≡ suc (len_lines r) : Nat}) in
+          rewrite rc t d m ok r (and_r (is_bytes v) (all_bytes r) rb) motive (λ z → {suc z ≡ suc (len_lines r) : Nat}) in
+          refl
+
+-- Documents (T3)
+-- --------------
+
+def cat_lns : run Π (+ a : Lns) → Π (+ b : Lns) → Lns :=
+  λ (+ a : Lns) → λ (+ b : Lns) →
+    match a motive (λ _ → Lns) | lnil => b | lcons x r => lcons x (cat_lns r b)
+
+def hdr_lns : run Π (+ h : Hdr) → Lns :=
+  λ (+ h : Hdr) → match h motive (λ _ → Lns) | hnone => lnil | hsome v => lcons (ln v true) lnil
+
+def group_lns : run Π (+ g : Group) → Lns :=
+  λ (+ g : Group) → match g motive (λ _ → Lns) | group h ns => cat_lns (hdr_lns h) (name_lns ns)
+
+-- the groups after the first, each after its separating empty line
+def sep_part : run Π (+ t : Doc) → Lns :=
+  λ (+ t : Doc) →
+    match t motive (λ _ → Lns)
+      | dnil => lnil
+      | dcons g r => lcons (ln bnil false) (cat_lns (group_lns g) (sep_part r))
+
+-- the decoded lines of a document
+def lines_of_doc : run Π (+ x : Doc) → Lns :=
+  λ (+ x : Doc) →
+    match x motive (λ _ → Lns) | dnil => lnil | dcons g t => cat_lns (group_lns g) (sep_part t)
+
+-- its lines are bytes
+def lb_cat : evidence Π (+ a : Lns) → Π (+ b : Lns) → Π (ha : {lns_bytes a ≡ true : Bool}) →
+                       Π (hb : {lns_bytes b ≡ true : Bool}) → {lns_bytes (cat_lns a b) ≡ true : Bool} :=
+  λ (+ a : Lns) → λ (+ b : Lns) →
+    match a motive (λ z → Π (ha : {lns_bytes z ≡ true : Bool}) → Π (hb : {lns_bytes b ≡ true : Bool}) →
+                          {lns_bytes (cat_lns z b) ≡ true : Bool})
+      | lnil => λ (ha : {lns_bytes lnil ≡ true : Bool}) → λ (hb : {lns_bytes b ≡ true : Bool}) → hb
+      | lcons x r => λ (ha : {lns_bytes (lcons x r) ≡ true : Bool}) → λ (hb : {lns_bytes b ≡ true : Bool}) →
+          and_i (ln_bytes x) (lns_bytes (cat_lns r b)) (and_l (ln_bytes x) (lns_bytes r) ha)
+            (lb_cat r b (and_r (ln_bytes x) (lns_bytes r) ha) hb)
+
+def hb_lns : evidence Π (+ h : Hdr) → Π (hb : {header_bytes h ≡ true : Bool}) → {lns_bytes (hdr_lns h) ≡ true : Bool} :=
+  λ (+ h : Hdr) →
+    match h motive (λ z → Π (hb : {header_bytes z ≡ true : Bool}) → {lns_bytes (hdr_lns z) ≡ true : Bool})
+      | hnone => λ (hb : {header_bytes hnone ≡ true : Bool}) → refl
+      | hsome v => λ (hb : {header_bytes (hsome v) ≡ true : Bool}) → and_i (is_bytes v) true hb refl
+
+def gb_lns : evidence Π (+ g : Group) → Π (gb : {group_bytes g ≡ true : Bool}) → {lns_bytes (group_lns g) ≡ true : Bool} :=
+  λ (+ g : Group) →
+    match g motive (λ z → Π (gb : {group_bytes z ≡ true : Bool}) → {lns_bytes (group_lns z) ≡ true : Bool})
+      | group h ns => λ (gb : {group_bytes (group h ns) ≡ true : Bool}) →
+          lb_cat (hdr_lns h) (name_lns ns) (hb_lns h (and_l (header_bytes h) (all_bytes ns) gb))
+            (nb ns (and_r (header_bytes h) (all_bytes ns) gb))
+
+def sb_lns : evidence Π (+ t : Doc) → Π (tb : {doc_bytes t ≡ true : Bool}) → {lns_bytes (sep_part t) ≡ true : Bool} :=
+  λ (+ t : Doc) →
+    match t motive (λ z → Π (tb : {doc_bytes z ≡ true : Bool}) → {lns_bytes (sep_part z) ≡ true : Bool})
+      | dnil => λ (tb : {doc_bytes dnil ≡ true : Bool}) → refl
+      | dcons g r => λ (tb : {doc_bytes (dcons g r) ≡ true : Bool}) →
+          lb_cat (group_lns g) (sep_part r) (gb_lns g (and_l (group_bytes g) (doc_bytes r) tb))
+            (sb_lns r (and_r (group_bytes g) (doc_bytes r) tb))
+
+def db_lns : evidence Π (+ x : Doc) → Π (xb : {doc_bytes x ≡ true : Bool}) → {lns_bytes (lines_of_doc x) ≡ true : Bool} :=
+  λ (+ x : Doc) →
+    match x motive (λ z → Π (xb : {doc_bytes z ≡ true : Bool}) → {lns_bytes (lines_of_doc z) ≡ true : Bool})
+      | dnil => λ (xb : {doc_bytes dnil ≡ true : Bool}) → refl
+      | dcons g t => λ (xb : {doc_bytes (dcons g t) ≡ true : Bool}) →
+          lb_cat (group_lns g) (sep_part t) (gb_lns g (and_l (group_bytes g) (doc_bytes t) xb))
+            (sb_lns t (and_r (group_bytes g) (doc_bytes t) xb))
+
+-- its lines print as the document's lines (join_groups)
+def raws_cat : evidence Π (+ c : Codec) → Π (+ a : Lns) → Π (+ b : Lns) →
+                         {raws c (cat_lns a b) ≡ cat_lines (raws c a) (raws c b) : Tab} :=
+  λ (+ c : Codec) → λ (+ a : Lns) → λ (+ b : Lns) →
+    match a motive (λ z → {raws c (cat_lns z b) ≡ cat_lines (raws c z) (raws c b) : Tab})
+      | lnil => refl
+      | lcons x r =>
+          rewrite raws_cat c r b motive (λ z → {tcons (raw c x) z ≡ cat_lines (raws c (lcons x r)) (raws c b) : Tab}) in refl
+
+def rh : evidence Π (+ c : Codec) → Π (+ h : Hdr) → {raws c (hdr_lns h) ≡ header_lines c h : Tab} :=
+  λ (+ c : Codec) → λ (+ h : Hdr) →
+    match h motive (λ z → {raws c (hdr_lns z) ≡ header_lines c z : Tab})
+      | hnone => refl
+      | hsome v => refl
+
+def rg : evidence Π (+ c : Codec) → Π (+ g : Group) → {raws c (group_lns g) ≡ group_lines c g : Tab} :=
+  λ (+ c : Codec) → λ (+ g : Group) →
+    match g motive (λ z → {raws c (group_lns z) ≡ group_lines c z : Tab})
+      | group h ns =>
+          rewrite raws_cat c (hdr_lns h) (name_lns ns) motive (λ z → {z ≡ group_lines c (group h ns) : Tab}) in
+          rewrite rh c h motive (λ z → {cat_lines z (raws c (name_lns ns)) ≡ group_lines c (group h ns) : Tab}) in
+          rewrite ra_names c ns
+            motive (λ z → {cat_lines (header_lines c h) (raws c (name_lns ns)) ≡ cat_lines (header_lines c h) z : Tab}) in
+          refl
+
+def jt : evidence Π (+ c : Codec) → Π (+ t : Doc) → Π (+ a : Tab) →
+                   {cat_lines a (raws c (sep_part t)) ≡ join_tail (groups_lines c t) a : Tab} :=
+  λ (+ c : Codec) → λ (+ t : Doc) →
+    match t motive (λ z → Π (+ a : Tab) → {cat_lines a (raws c (sep_part z)) ≡ join_tail (groups_lines c z) a : Tab})
+      | dnil => λ (+ a : Tab) → cat_lines_nil a
+      | dcons g r => λ (+ a : Tab) →
+          rewrite raws_cat c (group_lns g) (sep_part r)
+            motive (λ z → {cat_lines a (tcons bnil z) ≡ join_tail (groups_lines c (dcons g r)) a : Tab}) in
+          rewrite rg c g
+            motive (λ z → {cat_lines a (tcons bnil (cat_lines z (raws c (sep_part r)))) ≡ join_tail (groups_lines c (dcons g r)) a : Tab}) in
+          rewrite jt c r (group_lines c g)
+            motive (λ z → {cat_lines a (tcons bnil z) ≡ join_tail (groups_lines c (dcons g r)) a : Tab}) in
+          refl
+
+def jg : evidence Π (+ c : Codec) → Π (+ x : Doc) → {raws c (lines_of_doc x) ≡ join_groups (groups_lines c x) : Tab} :=
+  λ (+ c : Codec) → λ (+ x : Doc) →
+    match x motive (λ z → {raws c (lines_of_doc z) ≡ join_groups (groups_lines c z) : Tab})
+      | dnil => refl
+      | dcons g t =>
+          rewrite raws_cat c (group_lns g) (sep_part t) motive (λ z → {z ≡ join_groups (groups_lines c (dcons g t)) : Tab}) in
+          rewrite rg c g motive (λ z → {cat_lines z (raws c (sep_part t)) ≡ join_groups (groups_lines c (dcons g t)) : Tab}) in
+          jt c t (group_lines c g)
+
+-- the line parser gives the document back
+def p1 : evidence Π (+ ns : Tab) → Π (+ tl : Lns) → Π (+ gs : Doc) → Π (nk : {names_ok ns ≡ true : Bool}) →
+                   Π (ht : {pg tl false ≡ nssome (nsdoc tnil gs) : ONs}) →
+                   {pg (cat_lns (name_lns ns) tl) false ≡ nssome (nsdoc ns gs) : ONs} :=
+  λ (+ ns : Tab) → λ (+ tl : Lns) → λ (+ gs : Doc) →
+    match ns motive (λ z → Π (nk : {names_ok z ≡ true : Bool}) → Π (ht : {pg tl false ≡ nssome (nsdoc tnil gs) : ONs}) →
+                           {pg (cat_lns (name_lns z) tl) false ≡ nssome (nsdoc z gs) : ONs})
+      | tnil => λ (nk : {names_ok tnil ≡ true : Bool}) → λ (ht : {pg tl false ≡ nssome (nsdoc tnil gs) : ONs}) → ht
+      | tcons v r => λ (nk : {names_ok (tcons v r) ≡ true : Bool}) → λ (ht : {pg tl false ≡ nssome (nsdoc tnil gs) : ONs}) →
+          rewrite not_t (is_empty v) (and_l (not (is_empty v)) (names_ok r) nk)
+            motive (λ k → {pg_in_go k v (pg (cat_lns (name_lns r) tl) k) ≡ nssome (nsdoc (tcons v r) gs) : ONs}) in
+          rewrite p1 r tl gs (and_r (not (is_empty v)) (names_ok r) nk) ht
+            motive (λ z → {add_name v z ≡ nssome (nsdoc (tcons v r) gs) : ONs}) in
+          refl
+
+def p2 : evidence Π (+ t : Doc) → Π (w : {wf_rest t ≡ true : Bool}) → {pg (sep_part t) false ≡ nssome (nsdoc tnil t) : ONs} :=
+  λ (+ t : Doc) →
+    match t motive (λ z → Π (w : {wf_rest z ≡ true : Bool}) → {pg (sep_part z) false ≡ nssome (nsdoc tnil z) : ONs})
+      | dnil => λ (w : {wf_rest dnil ≡ true : Bool}) → refl
+      | dcons g r => λ (w : {wf_rest (dcons g r) ≡ true : Bool}) →
+          (match g motive (λ u → Π (w2 : {wf_rest (dcons u r) ≡ true : Bool}) →
+                Π (ih : {pg (sep_part r) false ≡ nssome (nsdoc tnil r) : ONs}) →
+                {pg (sep_part (dcons u r)) false ≡ nssome (nsdoc tnil (dcons u r)) : ONs})
+            | group hd ns => λ (w2 : {wf_rest (dcons (group hd ns) r) ≡ true : Bool}) →
+                λ (ih : {pg (sep_part r) false ≡ nssome (nsdoc tnil r) : ONs}) →
+                (match hd motive (λ o → Π (w3 : {wf_rest (dcons (group o ns) r) ≡ true : Bool}) →
+                      {pg (sep_part (dcons (group o ns) r)) false ≡ nssome (nsdoc tnil (dcons (group o ns) r)) : ONs})
+                  | hnone => λ (w3 : {wf_rest (dcons (group hnone ns) r) ≡ true : Bool}) →
+                      matchEmpty (ft w3) motive (λ _ →
+                        {pg (sep_part (dcons (group hnone ns) r)) false ≡ nssome (nsdoc tnil (dcons (group hnone ns) r)) : ONs})
+                  | hsome hv => λ (w3 : {wf_rest (dcons (group (hsome hv) ns) r) ≡ true : Bool}) →
+                      rewrite p1 ns (sep_part r) r (and_l (names_ok ns) (wf_rest r) w3) ih
+                        motive (λ z → {add_group (hsome hv) z ≡ nssome (nsdoc tnil (dcons (group (hsome hv) ns) r)) : ONs}) in
+                      refl)
+                w2)
+          w (p2 r (and_r (names_ok (names g)) (wf_rest r) (and_r (has_header g) (and (names_ok (names g)) (wf_rest r)) w)))
+
+def start_doc : evidence Π (+ x : Doc) → Π (w : {wf_document x ≡ true : Bool}) → {dstart (lines_of_doc x) ≡ dsome x : ODoc} :=
+  λ (+ x : Doc) →
+    match x motive (λ z → Π (w : {wf_document z ≡ true : Bool}) → {dstart (lines_of_doc z) ≡ dsome z : ODoc})
+      | dnil => λ (w : {wf_document dnil ≡ true : Bool}) → refl
+      | dcons g t => λ (w : {wf_document (dcons g t) ≡ true : Bool}) →
+          (match g motive (λ u → Π (w2 : {wf_document (dcons u t) ≡ true : Bool}) →
+                {dstart (lines_of_doc (dcons u t)) ≡ dsome (dcons u t) : ODoc})
+            | group hd ns => λ (w2 : {wf_document (dcons (group hd ns) t) ≡ true : Bool}) →
+                (match hd motive (λ o → Π (w3 : {wf_document (dcons (group o ns) t) ≡ true : Bool}) →
+                      {dstart (lines_of_doc (dcons (group o ns) t)) ≡ dsome (dcons (group o ns) t) : ODoc})
+                  | hnone => λ (w3 : {wf_document (dcons (group hnone ns) t) ≡ true : Bool}) →
+                      (match ns motive (λ q → Π (w4 : {wf_document (dcons (group hnone q) t) ≡ true : Bool}) →
+                            {dstart (lines_of_doc (dcons (group hnone q) t)) ≡ dsome (dcons (group hnone q) t) : ODoc})
+                        | tnil => λ (w4 : {wf_document (dcons (group hnone tnil) t) ≡ true : Bool}) →
+                            matchEmpty (ft w4) motive (λ _ →
+                              {dstart (lines_of_doc (dcons (group hnone tnil) t)) ≡ dsome (dcons (group hnone tnil) t) : ODoc})
+                        | tcons v r => λ (w4 : {wf_document (dcons (group hnone (tcons v r)) t) ≡ true : Bool}) →
+                            rewrite not_t (is_empty v) (and_l (not (is_empty v)) (names_ok r)
+                                      (and_l (and (not (is_empty v)) (names_ok r)) (wf_rest t) w4))
+                              motive (λ k → {dstart_go k v (pg (cat_lns (name_lns r) (sep_part t)) false)
+                                              ≡ dsome (dcons (group hnone (tcons v r)) t) : ODoc}) in
+                            rewrite p1 r (sep_part t) t
+                                      (and_r (not (is_empty v)) (names_ok r) (and_l (and (not (is_empty v)) (names_ok r)) (wf_rest t) w4))
+                                      (p2 t (and_r (and (not (is_empty v)) (names_ok r)) (wf_rest t) w4))
+                              motive (λ z → {dfirst hnone (tcons v tnil) z ≡ dsome (dcons (group hnone (tcons v r)) t) : ODoc}) in
+                            refl)
+                      w3
+                  | hsome hv => λ (w3 : {wf_document (dcons (group (hsome hv) ns) t) ≡ true : Bool}) →
+                      rewrite p1 ns (sep_part t) t (and_l (names_ok ns) (wf_rest t) w3)
+                                (p2 t (and_r (names_ok ns) (wf_rest t) w3))
+                        motive (λ z → {dfirst (hsome hv) tnil z ≡ dsome (dcons (group (hsome hv) ns) t) : ODoc}) in
+                      refl)
+                w2)
+          w
+
+-- T3 (a)
+def rt_doc : evidence Π (+ t : Tab) → Π (+ d : Nat) → Π (+ m : Nat) → Π (ok : {codec_ok_go t d m ≡ true : Bool}) →
+                       Π (+ x : Doc) → Π (xb : {doc_bytes x ≡ true : Bool}) → Π (xw : {wf_document x ≡ true : Bool}) →
+                       {decode_document (codec t d m) (unparse_document (codec t d m) x) ≡ dsome x : ODoc} :=
+  λ (+ t : Tab) → λ (+ d : Nat) → λ (+ m : Nat) → λ (ok : {codec_ok_go t d m ≡ true : Bool}) →
+  λ (+ x : Doc) → λ (xb : {doc_bytes x ≡ true : Bool}) → λ (xw : {wf_document x ≡ true : Bool}) →
+    rewrite sym Tab (raws (codec t d m) (lines_of_doc x)) (join_groups (groups_lines (codec t d m) x)) (jg (codec t d m) x)
+      motive (λ z → {doc_check (codec t d m) (unparse_document (codec t d m) x)
+                       (doc_lines (codec t d m) (split_lines (unparse_lines d z) d bnil)) ≡ dsome x : ODoc}) in
+    rewrite sp2 (raws (codec t d m) (lines_of_doc x)) d (lacks_raws t d m ok (lines_of_doc x) (db_lns x xb))
+      motive (λ z → {doc_check (codec t d m) (unparse_document (codec t d m) x) (doc_lines (codec t d m) z) ≡ dsome x : ODoc}) in
+    rewrite dls t d m ok (lines_of_doc x) (db_lns x xb)
+      motive (λ z → {doc_check (codec t d m) (unparse_document (codec t d m) x) (doc_lns z) ≡ dsome x : ODoc}) in
+    rewrite start_doc x xw
+      motive (λ z → {doc_check (codec t d m) (unparse_document (codec t d m) x) z ≡ dsome x : ODoc}) in
+    rewrite and_i (doc_bytes x) (and (wf_document x) (eq_bytes (unparse_document (codec t d m) x) (unparse_document (codec t d m) x))) xb
+              (and_i (wf_document x) (eq_bytes (unparse_document (codec t d m) x) (unparse_document (codec t d m) x)) xw
+                (eq_bytes_refl (unparse_document (codec t d m) x)))
+      motive (λ k → {doc_guard k x ≡ dsome x : ODoc}) in
+    refl
+
+-- T3 (b)
+def dsome_ne : evidence Π (-x : Doc) → Π (e : {dnone ≡ dsome x : ODoc}) → Empty :=
+  λ (-x : Doc) → λ (e : {dnone ≡ dsome x : ODoc}) →
+    rewrite e motive (λ z → (match z motive (λ _ → Type) | dnone => Empty | dsome v => Unit)) in tt
+
+def odoc_get : run Π (o : ODoc) → Doc :=
+  λ (o : ODoc) → match o motive (λ _ → Doc) | dnone => dnil | dsome v => v
+
+def dsome_inj : evidence Π (-a : Doc) → Π (-b : Doc) → Π (e : {dsome a ≡ dsome b : ODoc}) → {a ≡ b : Doc} :=
+  λ (-a : Doc) → λ (-b : Doc) → λ (e : {dsome a ≡ dsome b : ODoc}) → cong ODoc Doc odoc_get (dsome a) (dsome b) e
+
+def check_doc : evidence Π (+ c : Codec) → Π (+ s : Bs) → Π (+ r : ODoc) → Π (+ x : Doc) →
+                          Π (e : {doc_check c s r ≡ dsome x : ODoc}) →
+                          {doc_bytes x ≡ true : Bool} × {wf_document x ≡ true : Bool} × {unparse_document c x ≡ s : Bs} :=
+  λ (+ c : Codec) → λ (+ s : Bs) → λ (+ r : ODoc) → λ (+ x : Doc) →
+    match r motive (λ z → Π (e : {doc_check c s z ≡ dsome x : ODoc}) →
+                          {doc_bytes x ≡ true : Bool} × {wf_document x ≡ true : Bool} × {unparse_document c x ≡ s : Bs})
+      | dnone => λ (e : {doc_check c s dnone ≡ dsome x : ODoc}) →
+          matchEmpty (dsome_ne x e) motive (λ _ →
+            {doc_bytes x ≡ true : Bool} × {wf_document x ≡ true : Bool} × {unparse_document c x ≡ s : Bs})
+      | dsome x0 => λ (e : {doc_check c s (dsome x0) ≡ dsome x : ODoc}) →
+          (match and (doc_bytes x0) (and (wf_document x0) (eq_bytes (unparse_document c x0) s))
+             motive (λ k → Π (ek : {and (doc_bytes x0) (and (wf_document x0) (eq_bytes (unparse_document c x0) s)) ≡ k : Bool}) →
+                           Π (e2 : {doc_guard k x0 ≡ dsome x : ODoc}) →
+                           {doc_bytes x ≡ true : Bool} × {wf_document x ≡ true : Bool} × {unparse_document c x ≡ s : Bs})
+            | true => λ (ek : {and (doc_bytes x0) (and (wf_document x0) (eq_bytes (unparse_document c x0) s)) ≡ true : Bool}) →
+                λ (e2 : {doc_guard true x0 ≡ dsome x : ODoc}) →
+                rewrite sym Doc x0 x (dsome_inj x0 x e2)
+                  motive (λ z → {doc_bytes z ≡ true : Bool} × {wf_document z ≡ true : Bool} × {unparse_document c z ≡ s : Bs}) in
+                ((and_l (doc_bytes x0) (and (wf_document x0) (eq_bytes (unparse_document c x0) s)) ek,
+                  and_l (wf_document x0) (eq_bytes (unparse_document c x0) s)
+                    (and_r (doc_bytes x0) (and (wf_document x0) (eq_bytes (unparse_document c x0) s)) ek)),
+                 eq_bytes_sound (unparse_document c x0) s
+                   (and_r (wf_document x0) (eq_bytes (unparse_document c x0) s)
+                     (and_r (doc_bytes x0) (and (wf_document x0) (eq_bytes (unparse_document c x0) s)) ek)))
+            | false => λ (ek : {and (doc_bytes x0) (and (wf_document x0) (eq_bytes (unparse_document c x0) s)) ≡ false : Bool}) →
+                λ (e2 : {doc_guard false x0 ≡ dsome x : ODoc}) →
+                matchEmpty (dsome_ne x e2) motive (λ _ →
+                  {doc_bytes x ≡ true : Bool} × {wf_document x ≡ true : Bool} × {unparse_document c x ≡ s : Bs}))
+          refl e
 -- </vc-helpers>
 
 -- The records that `s` is the unparse of, under codec c; tnone when `s` is
 -- not an unparse (D5).
 def decode_records : run RecDec :=
   -- <vc-code>
-  λ (+ c : Codec) → λ (+ s : Bs) → tnone
+  λ (+ c : Codec) → λ (+ s : Bs) → rec_check c s (decode0_records c s)
   -- </vc-code>
 
 -- The well-formed document that `s` is the unparse of, under codec c; dnone
 -- when there is none (D5).
 def decode_document : run DocDec :=
   -- <vc-code>
-  λ (+ c : Codec) → λ (+ s : Bs) → dnone
+  λ (+ c : Codec) → λ (+ s : Bs) → doc_check c s (decode0_document c s)
   -- </vc-code>
 
 def reading-codes : evidence ReadingCodes :=
   -- <vc-code>
-  ?
+  λ (+ c : Codec) → match c motive (λ z → RC z) | codec t d m => r1 t d m
   -- </vc-code>
 
 def reading-prefix-free : evidence ReadingPrefixFree :=
   -- <vc-code>
-  ?
+  λ (+ c : Codec) → match c motive (λ z → RP z) | codec t d m => r2 t d m
   -- </vc-code>
 
 def record-count : evidence RecordCount :=
   -- <vc-code>
-  ?
+  λ (+ c : Codec) →
+    match c motive (λ z → Π (ok : {codec_ok z ≡ true : Bool}) → Π (+ rs : Tab) → Π (rb : {all_bytes rs ≡ true : Bool}) →
+                          {count_byte (unparse_records z rs) (delim z) ≡ len_lines rs : Nat})
+      | codec t d m => rc t d m
   -- </vc-code>
 
 def count-concat : evidence CountConcat :=
   -- <vc-code>
-  ?
+  λ (+ a : Bs) → λ (+ b : Bs) → λ (+ x : Nat) →
+    match a motive (λ z → {count_byte (cat z b) x ≡ plus (count_byte z x) (count_byte b x) : Nat})
+      | bnil => refl
+      | bcons h t =>
+          rewrite count-concat t b x
+            motive (λ z → {bump (eqn h x) z ≡ plus (bump (eqn h x) (count_byte t x)) (count_byte b x) : Nat}) in
+          count_bump (eqn h x) (count_byte t x) (count_byte b x)
   -- </vc-code>
 
 def records-round-trip : evidence RecordsRoundTrip decode_records :=
   -- <vc-code>
-  ?
+  λ (+ c : Codec) →
+    match c motive (λ z → Π (ok : {codec_ok z ≡ true : Bool}) → Π (+ rs : Tab) → Π (rb : {all_bytes rs ≡ true : Bool}) →
+                          {decode_records z (unparse_records z rs) ≡ tsome rs : OTab})
+      | codec t d m => rt_rec t d m
   -- </vc-code>
 
 def records-strict : evidence RecordsStrict decode_records :=
   -- <vc-code>
-  ?
+  λ (+ c : Codec) → λ (ok : {codec_ok c ≡ true : Bool}) → λ (+ s : Bs) → λ (+ rs : Tab) →
+  λ (e : {decode_records c s ≡ tsome rs : OTab}) →
+    check_rec c s (decode0_records c s) rs e
   -- </vc-code>
 
 def records-none : evidence RecordsNone decode_records :=
   -- <vc-code>
-  ?
+  λ (+ c : Codec) → λ (ok : {codec_ok c ≡ true : Bool}) → λ (+ s : Bs) → λ (e : {decode_records c s ≡ tnone : OTab}) →
+  λ (+ rs : Tab) → λ (rb : {all_bytes rs ≡ true : Bool}) → λ (u : {unparse_records c rs ≡ s : Bs}) →
+    tsome_ne rs (trans OTab tnone (decode_records c s) (tsome rs) (sym OTab (decode_records c s) tnone e)
+      (rewrite sym Bs (unparse_records c rs) s u motive (λ z → {decode_records c z ≡ tsome rs : OTab}) in
+        records-round-trip c ok rs rb))
   -- </vc-code>
 
 def records-injective : evidence RecordsInjective :=
   -- <vc-code>
-  ?
+  λ (+ c : Codec) → λ (ok : {codec_ok c ≡ true : Bool}) → λ (+ x : Tab) → λ (xb : {all_bytes x ≡ true : Bool}) →
+  λ (+ y : Tab) → λ (yb : {all_bytes y ≡ true : Bool}) → λ (e : {unparse_records c x ≡ unparse_records c y : Bs}) →
+    tsome_inj x y (trans OTab (tsome x) (decode_records c (unparse_records c y)) (tsome y)
+      (sym OTab (decode_records c (unparse_records c y)) (tsome x)
+        (rewrite sym Bs (unparse_records c x) (unparse_records c y) e
+           motive (λ z → {decode_records c z ≡ tsome x : OTab}) in
+         records-round-trip c ok x xb))
+      (records-round-trip c ok y yb))
   -- </vc-code>
 
 def document-round-trip : evidence DocumentRoundTrip decode_document :=
   -- <vc-code>
-  ?
+  λ (+ c : Codec) →
+    match c motive (λ z → Π (ok : {codec_ok z ≡ true : Bool}) → Π (+ x : Doc) → Π (xb : {doc_bytes x ≡ true : Bool}) →
+                          Π (xw : {wf_document x ≡ true : Bool}) → {decode_document z (unparse_document z x) ≡ dsome x : ODoc})
+      | codec t d m => rt_doc t d m
   -- </vc-code>
 
 def document-strict : evidence DocumentStrict decode_document :=
   -- <vc-code>
-  ?
+  λ (+ c : Codec) → λ (ok : {codec_ok c ≡ true : Bool}) → λ (+ s : Bs) → λ (+ x : Doc) →
+  λ (e : {decode_document c s ≡ dsome x : ODoc}) →
+    check_doc c s (decode0_document c s) x e
   -- </vc-code>
 
 def document-none : evidence DocumentNone decode_document :=
   -- <vc-code>
-  ?
+  λ (+ c : Codec) → λ (ok : {codec_ok c ≡ true : Bool}) → λ (+ s : Bs) → λ (e : {decode_document c s ≡ dnone : ODoc}) →
+  λ (+ x : Doc) → λ (xb : {doc_bytes x ≡ true : Bool}) → λ (xw : {wf_document x ≡ true : Bool}) →
+  λ (u : {unparse_document c x ≡ s : Bs}) →
+    dsome_ne x (trans ODoc dnone (decode_document c s) (dsome x) (sym ODoc (decode_document c s) dnone e)
+      (rewrite sym Bs (unparse_document c x) s u motive (λ z → {decode_document c z ≡ dsome x : ODoc}) in
+        document-round-trip c ok x xb xw))
   -- </vc-code>
 
 def document-injective : evidence DocumentInjective :=
   -- <vc-code>
-  ?
+  λ (+ c : Codec) → λ (ok : {codec_ok c ≡ true : Bool}) → λ (+ x : Doc) → λ (xb : {doc_bytes x ≡ true : Bool}) →
+  λ (xw : {wf_document x ≡ true : Bool}) → λ (+ y : Doc) → λ (yb : {doc_bytes y ≡ true : Bool}) →
+  λ (yw : {wf_document y ≡ true : Bool}) → λ (e : {unparse_document c x ≡ unparse_document c y : Bs}) →
+    dsome_inj x y (trans ODoc (dsome x) (decode_document c (unparse_document c y)) (dsome y)
+      (sym ODoc (decode_document c (unparse_document c y)) (dsome x)
+        (rewrite sym Bs (unparse_document c x) (unparse_document c y) e
+           motive (λ z → {decode_document c z ≡ dsome x : ODoc}) in
+         document-round-trip c ok x xb xw))
+      (document-round-trip c ok y yb yw))
   -- </vc-code>
 
 def backslash-ok : evidence BackslashOk :=
   -- <vc-code>
-  ?
+  refl
   -- </vc-code>
 
 def prefix-table-rejected : evidence PrefixTableRejected :=
   -- <vc-code>
-  ?
+  refl
   -- </vc-code>
