@@ -157,6 +157,9 @@ of bytes, is well formed and unparses to exactly the input. Strictness
 follows from that final check. The proofs show the round trip;
 "none" and injectivity follow from it.
 
+How much effort each port took, and what went well or badly in each:
+`docs/agent-languages-parser-roundtrip-results.md`.
+
 ## Layout
 
 ```
