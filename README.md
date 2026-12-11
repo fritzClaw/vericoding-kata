@@ -132,6 +132,31 @@ pipeline and gate as katas: intent `intents/lib-<name>.md`, locked spec,
 `<vc-*>` regions, escape-hatch scan, Verus `--no-cheating`, tests. They may
 also keep `*.md` docs (guides, agent skills, templates) in subfolders.
 
+### Ports to agent languages
+
+`lib-security-property`'s round trip (T1 record count, T2 records, T3
+grouped documents, T4 chunked count, both readings of the conditions, and the
+two tables) is ported to the three top candidates of
+`docs/agent-languages-parser-roundtrip-survey.md` that run on Linux. (Codex is
+left out: its toolchain needs Windows, PowerShell and a Perforce-versioned VM.)
+Each port has its own intent and spec and goes through the same stages, but
+has a minimal gate of its own (not CI, not `vc.py`). Its spec is frozen by
+convention and review: everything outside its `<vc-helpers>`/`<vc-code>`
+regions, plus the files marked as spec.
+
+| Package | Language, proved by | Spec (frozen) | Vericode | Gate |
+|---|---|---|---|---|
+| `quod/security-property/` | Quod 1.0.1, Z3 lemmas | `security_property.quod` outside `<vc-*>`, `tests/test_examples.py` | decoder bodies, lemma bodies, helpers | `scripts/verify-quod.sh` |
+| `bend/security-property/` | Bend 2, dependent types | `SPEC.bend`, `LAWS.bend`, `main.bend` outside `<vc-*>` | decoders in `main.bend`, `PROOF.bend` | `scripts/verify-bend.sh` |
+| `muro/security-property/` | Muro 0.27.9, dependent types | `spec.muro`, `examples.muro`, `lib.muro` outside `<vc-*>` | decoders, proofs and helpers in `lib.muro` | `scripts/verify-muro.sh` |
+
+All three decoders are *certifying*. They split the input at the delimiter
+and read each line code by code (a marker only where a code would start).
+They rebuild the records or groups, then keep the result only if it is made
+of bytes, is well formed and unparses to exactly the input. Strictness
+follows from that final check. The proofs show the round trip;
+"none" and injectivity follow from it.
+
 ## Layout
 
 ```
@@ -140,6 +165,7 @@ katas/NNNN-name/         one verified crate per kata
 specs.lock.json          hashes of approved specs + intents (written only by vc.py lock)
 tools/vc.py              lock / check / status / new
 scripts/verify.sh        the gate (local == CI)
+quod/ bend/ muro/        ports of lib-security-property; gates scripts/verify-{quod,bend,muro}.sh
 scripts/install-verus.sh pinned Verus release installer
 scripts/claude-session-start.sh   SessionStart hook for Claude Code cloud sessions
 verus-toolchain.env      VERUS_VERSION / VSTD_VERSION / RUST_TOOLCHAIN pins
